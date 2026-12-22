@@ -1,0 +1,591 @@
+openapi: 3.0.3
+
+info:
+    title: Bookbound Library API
+    version: 1.0.0
+    description: |
+        Bookbound lets readers browse a catalog, download original FB2 files or ZIP
+        archives, and sync reading positions and bookmarks. Bookbound uploads a
+        local file only when the reader explicitly chooses to share it with the server.
+
+        Return error messages in English. Preserve the original language of book
+        titles, author names, and filenames.
+
+        ## Connect to a library
+
+        1. Open **Library API**. In **API base URL**, enter the address including
+            the API version, for example `http://127.0.0.1:8787/api/v1`. Bookbound
+            appends `/books`. The server must respond without redirects.
+        2. If the server requires authentication, enter the token in **Bearer token**.
+            Omit the `Bearer` prefix. Bookbound keeps the token for the current session.
+        3. To browse and download books without syncing, clear
+            **Sync reading position and bookmarks**. For this mode, a read-only server
+            needs only `GET /books` and `GET /books/{uid}/file`.
+        4. Select **Connect** and choose a book from the catalog. To send a book to
+            the server, select **Upload FB2** and choose a file.
+
+        ## Run the local server
+
+        Run `node pereplet-api.mjs ./books` with Node.js 22 or later. The default
+        directory is `./books`. The server indexes FB2 files and ZIP archives at the
+        top level of this directory and saves uploads there. It stores reading positions
+        and bookmarks in the `.bookbound` subdirectory. Run one process per directory.
+
+        The default port is 8787. Set the `PORT` environment variable to change it.
+        If `pereplet.html` is in the same directory as the script, you can also open
+        Bookbound at `http://127.0.0.1:8787/`.
+
+        The local server supports one user. Set `PEREPLET_TOKEN` to reuse the same
+        token across restarts. The server keeps that value out of its output.
+
+        If you leave `PEREPLET_TOKEN` unset, the server generates a new token each
+        time it starts. In an interactive terminal, copy the token from the startup
+        message. If you redirect standard output, open `.bookbound/token` in the
+        books directory instead. The server writes the token there with read
+        permission for the file owner only (0400) and prints the file location.
+
+        The local server requires `Authorization: Bearer <token>` on all API requests
+        except OPTIONS.
+        Third-party servers may allow anonymous access to selected operations.
+        Multi-user servers should keep reading state separate for each user and
+        book. Use HTTPS for remote servers.
+
+        ## Configure cross-origin requests
+
+        Answer OPTIONS preflight requests without requiring a token. For allowed
+        origins, set `Access-Control-Allow-Origin` to the exact request origin and
+        return `Vary: Origin` on both success and error responses. For OPTIONS,
+        set `Access-Control-Allow-Methods` to `GET, POST, PUT, OPTIONS` and
+        `Access-Control-Allow-Headers` to `Authorization, Content-Type`.
+        Bookbound does not use cookies.
+
+        When you open the HTML file from disk, the browser typically sends
+        `Origin: null`. The local server accepts this value and its own origin.
+        To allow an additional origin, set `PEREPLET_ORIGIN` to its exact value,
+        such as `https://reader.example.org`, without a path or trailing slash.
+        Keep token checks enabled because `null` does not identify a specific file.
+
+servers:
+    -   url: http://127.0.0.1:8787/api/v1
+        description: Local server
+
+tags:
+    -   name: Catalog
+        description: Find books, upload new ones, and download the original files.
+    -   name: Reading
+        description: Save and restore reading positions and bookmarks.
+
+security:
+    -   bearerAuth: []
+    -   {}
+
+paths:
+    /books:
+        get:
+            tags: [Catalog]
+            operationId: listBooks
+            summary: List or search books
+            description: |
+                Filter the catalog before paginating the results. Keep the order stable
+                while the catalog is unchanged. For the next page, increase `offset` by
+                the number of books returned. When `offset` reaches `total`, the server
+                returns an empty `items` array.
+            parameters:
+                -   name: q
+                    in: query
+                    description: >-
+                        Case-insensitive substring of the title, author, or filename. An empty query matches
+                        all books.
+                    schema:
+                        type: string
+                        maxLength: 200
+                    example: lighthouse
+                -   name: offset
+                    in: query
+                    description: Number of matching books to skip.
+                    schema:
+                        type: integer
+                        minimum: 0
+                        maximum: 9007199254740991
+                        default: 0
+                -   name: limit
+                    in: query
+                    description: Maximum number of books to return.
+                    schema:
+                        type: integer
+                        minimum: 1
+                        maximum: 100
+                        default: 30
+            responses:
+                '200':
+                    description: One page of books and the total number of matches.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/BookPage'
+                            example:
+                                total: 1
+                                items:
+                                    -   uid: '68f22d786c6662cd2a6bdd3a692e3886d47bc3291a5e7076af8ce620aedac9d6'
+                                        title: Letters to the Lighthouse
+                                        author: ''
+                                        filename: sample.fb2
+                                        size: 11809
+                '400':
+                    $ref: '#/components/responses/BadRequest'
+                '401':
+                    $ref: '#/components/responses/Unauthorized'
+                '403':
+                    $ref: '#/components/responses/Forbidden'
+                '405':
+                    $ref: '#/components/responses/MethodNotAllowed'
+                '500':
+                    $ref: '#/components/responses/ServerError'
+
+        post:
+            tags: [Catalog]
+            operationId: uploadBook
+            summary: Upload a book
+            description: |
+                Send a single file in the `file` field of a multipart/form-data request.
+                When using FormData, let the browser set the Content-Type header and
+                multipart boundary. The maximum file size is 64 MiB (67,108,864 bytes).
+                Uploading identical bytes returns the existing record and preserves the
+                reading position and bookmarks.
+
+                The local server accepts ZIP archives containing one unencrypted FB2 file,
+                either stored without compression or compressed with Deflate. The maximum
+                uncompressed FB2 size is 128 MiB. The ZIP central directory may be up to
+                8 MiB. The server reads the title and authors from the first 128 KiB of
+                the FB2 file.
+            requestBody:
+                required: true
+                content:
+                    multipart/form-data:
+                        schema:
+                            type: object
+                            additionalProperties: false
+                            required: [file]
+                            properties:
+                                file:
+                                    type: string
+                                    format: binary
+                                    description: >-
+                                        An .fb2 file or a .fb2.zip or .zip archive containing one FB2 book.
+            responses:
+                '201':
+                    description: The server added the book to the catalog.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Book'
+                '200':
+                    description: The catalog already contains this file.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Book'
+                '400':
+                    $ref: '#/components/responses/BadRequest'
+                '401':
+                    $ref: '#/components/responses/Unauthorized'
+                '403':
+                    $ref: '#/components/responses/Forbidden'
+                '405':
+                    $ref: '#/components/responses/MethodNotAllowed'
+                '413':
+                    $ref: '#/components/responses/TooLarge'
+                '415':
+                    $ref: '#/components/responses/UnsupportedMedia'
+                '500':
+                    $ref: '#/components/responses/ServerError'
+
+    /books/{uid}/file:
+        parameters:
+            -   $ref: '#/components/parameters/BookUid'
+        get:
+            tags: [Catalog]
+            operationId: downloadBook
+            summary: Download a book
+            description: The server returns the original bytes, preserving the character encoding or ZIP archive.
+            responses:
+                '200':
+                    description: The original file contents.
+                    content:
+                        application/octet-stream:
+                            schema:
+                                type: string
+                                format: binary
+                '401':
+                    $ref: '#/components/responses/Unauthorized'
+                '403':
+                    $ref: '#/components/responses/Forbidden'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '405':
+                    $ref: '#/components/responses/MethodNotAllowed'
+                '500':
+                    $ref: '#/components/responses/ServerError'
+
+    /books/{uid}/state:
+        parameters:
+            -   $ref: '#/components/parameters/BookUid'
+        get:
+            tags: [Reading]
+            operationId: getReadingState
+            summary: Get the reading position and bookmarks
+            description: |
+                For a book with no saved reading state, return HTTP 200 with
+                `revision: 0` and `reading: null`. If the book is missing, return HTTP 404.
+            responses:
+                '200':
+                    description: The current reading state and its revision.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/State'
+                            examples:
+                                empty:
+                                    summary: No reading state saved yet
+                                    value:
+                                        revision: 0
+                                        reading: null
+                                saved:
+                                    $ref: '#/components/examples/Saved'
+                '401':
+                    $ref: '#/components/responses/Unauthorized'
+                '403':
+                    $ref: '#/components/responses/Forbidden'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '405':
+                    $ref: '#/components/responses/MethodNotAllowed'
+                '500':
+                    $ref: '#/components/responses/ServerError'
+
+        put:
+            tags: [Reading]
+            operationId: putReadingState
+            summary: Save the reading position and replace all bookmarks
+            description: |
+                Send the most recent `revision` you received and the complete new
+                reading state. Use revision 0 for the first save. An empty `bookmarks`
+                array clears all bookmarks. The request body may be up to 512 KiB
+                (524,288 bytes).
+
+                The server compares the revisions and applies the update atomically.
+                If they match, it saves the new state and increments `revision` by one.
+                If they differ, the server leaves its copy unchanged and returns HTTP 409
+                with the latest state in `current`. Resolve the conflict by choosing or
+                merging the two versions before retrying with `current.revision`.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/StateUpdate'
+                        example:
+                            revision: 0
+                            reading:
+                                position: {block: 23, offset: 47, line: -0.25, start: false, heading: false}
+                                bookmarks:
+                                    -   {block: 16, offset: 0, line: 0, start: false, heading: true}
+                                percent: 40
+            responses:
+                '200':
+                    description: The server saved the reading state and returned its new revision.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/SavedState'
+                            examples:
+                                saved:
+                                    $ref: '#/components/examples/Saved'
+                '400':
+                    $ref: '#/components/responses/BadRequest'
+                '401':
+                    $ref: '#/components/responses/Unauthorized'
+                '403':
+                    $ref: '#/components/responses/Forbidden'
+                '404':
+                    $ref: '#/components/responses/NotFound'
+                '405':
+                    $ref: '#/components/responses/MethodNotAllowed'
+                '409':
+                    description: The reading state has changed. The current field contains the latest server copy.
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Conflict'
+                            example:
+                                error:
+                                    code: conflict
+                                    message: A newer reading position is available on the server.
+                                current:
+                                    revision: 2
+                                    reading:
+                                        position: {block: 29, offset: 0, line: 0, start: false, heading: true}
+                                        bookmarks: []
+                                        percent: 50
+                '413':
+                    $ref: '#/components/responses/TooLarge'
+                '415':
+                    $ref: '#/components/responses/UnsupportedMedia'
+                '500':
+                    $ref: '#/components/responses/ServerError'
+
+components:
+    securitySchemes:
+        bearerAuth:
+            type: http
+            scheme: bearer
+            description: Send the library access token only in the Authorization header.
+
+    parameters:
+        BookUid:
+            name: uid
+            in: path
+            required: true
+            description: Public book UID returned by the catalog or upload endpoint.
+            schema:
+                $ref: '#/components/schemas/BookUid'
+
+    schemas:
+        BookUid:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{1,128}$'
+            description: |
+                A public UID identifies one version of a book file. If the file
+                contents change, assign a new UID. The local server uses the
+                hexadecimal SHA-256 digest of the original bytes.
+                Keep internal database keys private.
+            example: '68f22d786c6662cd2a6bdd3a692e3886d47bc3291a5e7076af8ce620aedac9d6'
+        Book:
+            type: object
+            required: [uid, title, author, filename, size]
+            properties:
+                uid:
+                    $ref: '#/components/schemas/BookUid'
+                title:
+                    type: string
+                    description: Book title. If metadata is missing, use the filename without its extension.
+                    example: Letters to the Lighthouse
+                author:
+                    type: string
+                    description: All authors in one string. Use an empty string if the author is unknown.
+                    example: ''
+                filename:
+                    type: string
+                    description: Filename with its extension, excluding the directory path.
+                    example: sample.fb2
+                size:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    description: Size of the original file in bytes.
+                    example: 11809
+        BookPage:
+            type: object
+            required: [items, total]
+            properties:
+                items:
+                    type: array
+                    maxItems: 100
+                    items:
+                        $ref: '#/components/schemas/Book'
+                total:
+                    type: integer
+                    minimum: 0
+                    description: Number of matches before applying offset and limit.
+        Anchor:
+            type: object
+            additionalProperties: false
+            description: |
+                A location in the book that survives changes to the window size or
+                font. The server stores the values supplied by the reader.
+            required: [block, offset, line, start, heading]
+            properties:
+                block:
+                    type: integer
+                    minimum: 0
+                    maximum: 2147483647
+                    description: |
+                        Zero-based index in the list of blocks the reader builds from
+                        the FB2 file. Each heading, paragraph, image, table, and blank
+                        line counts as a separate block. Note bodies are excluded.
+                offset:
+                    type: integer
+                    minimum: 0
+                    maximum: 2147483647
+                    description: UTF-16 offset in the block's `textContent`. Use 0 for an image.
+                line:
+                    type: number
+                    minimum: -100000
+                    maximum: 100000
+                    description: |
+                        Vertical distance from the top of the reading area, measured
+                        in line heights. Scrolling mode supports fractional values.
+                        A negative value means the line begins above the visible area.
+                        In paginated mode this value is usually 0.
+                start:
+                    type: boolean
+                    description: If true, open the book at the very beginning.
+                heading:
+                    type: boolean
+                    description: >-
+                        If true and offset is 0, align the top of the heading block with the top of the
+                        reading area.
+        Reading:
+            type: object
+            additionalProperties: false
+            required: [position, bookmarks, percent]
+            properties:
+                position:
+                    $ref: '#/components/schemas/Anchor'
+                bookmarks:
+                    type: array
+                    maxItems: 1000
+                    items:
+                        $ref: '#/components/schemas/Anchor'
+                    description: Complete list of bookmarks in reading order.
+                percent:
+                    type: integer
+                    minimum: 0
+                    maximum: 100
+                    description: >-
+                        Reading progress as a percentage for the book list. The position field stores the
+                        exact location.
+        StateUpdate:
+            type: object
+            additionalProperties: false
+            required: [revision, reading]
+            properties:
+                revision:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+                    description: Revision the client used as the basis for this update.
+                reading:
+                    $ref: '#/components/schemas/Reading'
+        State:
+            oneOf:
+                -   $ref: '#/components/schemas/EmptyState'
+                -   $ref: '#/components/schemas/SavedState'
+        EmptyState:
+            type: object
+            additionalProperties: false
+            required: [revision, reading]
+            properties:
+                revision:
+                    type: integer
+                    enum: [0]
+                reading:
+                    type: object
+                    nullable: true
+                    enum: [null]
+        SavedState:
+            type: object
+            additionalProperties: false
+            required: [revision, reading]
+            properties:
+                revision:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                    description: Revision of the most recent successful save.
+                reading:
+                    $ref: '#/components/schemas/Reading'
+        Error:
+            type: object
+            required: [error]
+            properties:
+                error:
+                    type: object
+                    required: [code, message]
+                    properties:
+                        code:
+                            type: string
+                            description: Machine-readable error code.
+                        message:
+                            type: string
+                            description: An explanation for the reader.
+        Conflict:
+            type: object
+            required: [error, current]
+            properties:
+                error:
+                    type: object
+                    required: [code, message]
+                    properties:
+                        code:
+                            type: string
+                            enum: [conflict]
+                        message:
+                            type: string
+                current:
+                    $ref: '#/components/schemas/State'
+
+    examples:
+        Saved:
+            summary: Book with one bookmark
+            value:
+                revision: 1
+                reading:
+                    position: {block: 23, offset: 47, line: -0.25, start: false, heading: false}
+                    bookmarks:
+                        -   {block: 16, offset: 0, line: 0, start: false, heading: true}
+                    percent: 40
+
+    responses:
+        BadRequest:
+            description: Invalid query parameters, form fields, or request body.
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+        Unauthorized:
+            description: The access token is missing or invalid.
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+                    example:
+                        error:
+                            code: unauthorized
+                            message: Check your access token.
+        Forbidden:
+            description: The server denied the operation or rejected the request origin.
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+        NotFound:
+            description: No book in the catalog has this UID.
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+        MethodNotAllowed:
+            description: This endpoint does not support the requested HTTP method.
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+        TooLarge:
+            description: The file or reading state exceeds the size limit.
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+        UnsupportedMedia:
+            description: The server does not support this request media type or book format.
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
+        ServerError:
+            description: Internal server error.
+            content:
+                application/json:
+                    schema:
+                        $ref: '#/components/schemas/Error'
