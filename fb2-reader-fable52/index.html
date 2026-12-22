@@ -1,0 +1,5846 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FB2 Reader</title>
+<meta name="claude:search" content="An e-book reader for FB2 (FictionBook) files that runs in the browser. You open a .fb2, .fb2.zip or .fbz file and read it as a scroll or page by page, choosing the font, size, line spacing and margins. It has light and dark themes, a table of contents, pop-up footnotes and a shelf of recent books with their covers, and it remembers your place in each book. Panels grow out of their buttons and pages slide. It can also take books from your own library server over an API. Also known as an ebook reader or FictionBook viewer.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=Old+Standard+TT:ital,wght@0,400;0,700;1,400&family=PT+Mono&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,wght@0,400;0,700;1,400;1,700&display=swap">
+<style>
+/* One quiet column of text; the bars float over it and hide while reading.
+   Everything that comes and goes grows out of the button that called it. */
+:root {
+    --paper: #f4f4f1;
+    --ink: #1d2130;
+    --muted: #676b7d;
+    --rule: #d7d8dc;
+    --panel: #fbfbf9;
+    --card: #fffefa;
+    --accent: #4a3fae;
+    --accent-soft: #4a3fae1c;
+    --danger: #b3382e;
+    --scrollbar: #c3c5cc;
+    --shade: #0b0d1440;
+    --font-ui: "Golos Text", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --font-display: "Old Standard TT", "Times New Roman", serif;
+    --font-mono: "PT Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+    --font-read: "Literata", Georgia, "Times New Roman", serif;
+    --size: 19px;
+    --line-height: 1.55;
+    --measure: 34em;
+    --align: justify;
+    --bar: 48px;
+    --foot: 44px;
+    --speed: 400ms;
+    --ease: cubic-bezier(.2, .8, .2, 1);
+    color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+    --paper: #15171c;
+    --ink: #c8cbd4;
+    --muted: #8b90a2;
+    --rule: #2d313a;
+    --panel: #1c1f26;
+    --card: #23262e;
+    --accent: #aba0ff;
+    --accent-soft: #aba0ff24;
+    --danger: #ee867b;
+    --scrollbar: #3a3f4b;
+    --shade: #00000066;
+    color-scheme: dark;
+}
+
+/* the scrollbars take the page's colours, not the browser's */
+html {
+    scrollbar-color: var(--scrollbar) transparent;
+    scrollbar-width: thin;
+}
+
+* {
+    box-sizing: border-box;
+    scrollbar-width: thin;
+}
+
+html,
+body {
+    height: 100%;
+    margin: 0;
+}
+
+body {
+    overflow: hidden;
+    background: var(--paper);
+    color: var(--ink);
+    font: 15px/1.4 var(--font-ui);
+    -webkit-text-size-adjust: 100%;
+}
+
+button,
+input {
+    color: inherit;
+    font: inherit;
+}
+
+[hidden] { display: none !important; }
+
+:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+::selection {
+    background: var(--accent);
+    color: var(--paper);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation: none !important;
+        transition: none !important;
+    }
+}
+
+/* A change of the whole view: the old one leaves as the new one arrives.
+   The bars and panels are named so they stay still above the moving text. */
+::view-transition { pointer-events: none; }
+
+::view-transition-group(*) {
+    animation-duration: var(--speed);
+    animation-timing-function: var(--ease);
+}
+
+::view-transition-old(*),
+::view-transition-new(*) {
+    animation-duration: var(--speed);
+    animation-timing-function: var(--ease);
+}
+
+:root[data-move="up"]::view-transition-old(stage) { animation-name: leave-up; }
+
+:root[data-move="up"]::view-transition-new(stage) { animation-name: arrive-up; }
+
+:root[data-move="down"]::view-transition-old(stage) { animation-name: leave-down; }
+
+:root[data-move="down"]::view-transition-new(stage) { animation-name: arrive-down; }
+
+@keyframes leave-up {
+    to { transform: translateY(-100%); }
+}
+
+@keyframes arrive-up {
+    from { transform: translateY(100%); }
+}
+
+@keyframes leave-down {
+    to { transform: translateY(100%); }
+}
+
+@keyframes arrive-down {
+    from { transform: translateY(-100%); }
+}
+
+.app {
+    position: relative;
+    height: 100%;
+    overflow: hidden;
+}
+
+/* ---------- the top bar ---------- */
+
+.bar {
+    position: absolute;
+    inset: 0 0 auto 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: var(--bar);
+    padding: 0 8px;
+    border-bottom: 1px solid var(--rule);
+    background: var(--panel);
+    transition: transform var(--speed) var(--ease), opacity var(--speed) var(--ease);
+    view-transition-name: bar;
+}
+
+.is-bars-off .bar {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-100%);
+}
+
+/* inside a change of the whole view the bars are simply in their new place: the change shows it */
+.is-changing .bar,
+.is-changing .foot {
+    transition: none;
+}
+
+.is-bars-off .bar:focus-within {
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+}
+
+.bar-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    min-width: 36px;
+    height: 36px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color var(--speed) var(--ease);
+}
+
+.bar-button:hover { background: var(--accent-soft); }
+
+.bar-button svg,
+.seg-option svg,
+.nav svg {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.bar-aa {
+    font: 400 19px/1 var(--font-display);
+    letter-spacing: .01em;
+}
+
+.bar-title {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    padding: 0 6px;
+    line-height: 1.25;
+}
+
+.bar-book {
+    overflow: hidden;
+    font-size: 14px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bar-chapter {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bar-tools {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+}
+
+claude-header {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    --claude-color: var(--ink);
+    --claude-background: transparent;
+    --claude-radius: 8px;
+    --claude-height: 32px;
+    --claude-font-family: var(--font-ui);
+}
+
+.theme { display: flex; }
+
+.theme-icon {
+    display: block;
+    flex: none;
+    width: 20px;
+    height: 20px;
+    stroke: none;
+}
+
+.theme-icon.theme-dark { display: none; }
+
+:root[data-theme="dark"] .theme-icon.theme-light { display: none; }
+
+:root[data-theme="dark"] .theme-icon.theme-dark { display: block; }
+
+/* ---------- a choice of a few: the mark glides to the one chosen ---------- */
+
+.seg {
+    position: relative;
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--rule);
+    border-radius: 9px;
+    background: var(--paper);
+}
+
+.seg-option {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 7px;
+    background: none;
+    color: var(--muted);
+    font-size: 13px;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color var(--speed) var(--ease);
+}
+
+.seg-option:hover,
+.seg-option[aria-checked="true"] {
+    color: var(--ink);
+}
+
+.mark {
+    position: absolute;
+    top: 0;
+    left: 0;
+    opacity: 0;
+    pointer-events: none;
+    transition: transform var(--speed) var(--ease), width var(--speed) var(--ease), height var(--speed) var(--ease), opacity var(--speed) var(--ease);
+}
+
+.mark.is-placed { opacity: 1; }
+
+.mark.is-still { transition: none; }
+
+.mark-seg {
+    border-radius: 7px;
+    background: var(--panel);
+    box-shadow: 0 0 0 1px var(--rule);
+}
+
+.mark-toc {
+    border-radius: 7px;
+    background: var(--accent-soft);
+}
+
+.mark-font {
+    z-index: 2;
+    border: 2px solid var(--accent);
+    border-radius: 8px;
+}
+
+.mark-card {
+    z-index: 2;
+    border: 2px solid var(--accent);
+    border-radius: 12px;
+}
+
+/* ---------- the text ---------- */
+
+.stage {
+    position: absolute;
+    inset: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    outline: 0;
+    touch-action: manipulation;
+    view-transition-name: stage;
+}
+
+.is-paged .stage { overflow: hidden; }
+
+/* shown only when opening takes longer than the old text takes to leave */
+.is-pending .stage::after {
+    content: "Opening the book…";
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--muted);
+    animation: arrive var(--speed) var(--ease) var(--speed) both;
+}
+
+@keyframes arrive {
+    from { opacity: 0; }
+}
+
+.pad {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: none;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
+}
+
+.is-paged .pad { display: block; }
+
+.flow {
+    --gutter: max(18px, 4vw);
+    max-width: calc(var(--measure) + 2*var(--gutter));
+    margin: 0 auto;
+    padding: calc(var(--bar) + 28px) var(--gutter) 55vh;
+    font-family: var(--font-read);
+    font-size: var(--size);
+    line-height: var(--line-height);
+    overflow-wrap: break-word;
+    transition: opacity var(--speed) var(--ease);
+}
+
+.is-pending .flow { opacity: 0; }
+
+.is-paged .flow {
+    max-width: none;
+    padding: 0;
+    column-fill: auto;
+}
+
+.is-paged .flow .titlepage { break-after: column; }
+
+/* room put before a paragraph so that a page starts where the reader was */
+.page-room { pointer-events: none; }
+
+.is-paged .flow .chapter,
+.is-paged .flow .part-notes {
+    break-before: column;
+}
+
+.flow .chapter,
+.flow .part-notes {
+    margin-top: 3.2em;
+}
+
+.flow p {
+    margin: 0;
+    orphans: 2;
+    widows: 2;
+    text-align: var(--align);
+    text-indent: 1.5em;
+    hyphens: auto;
+    -webkit-hyphens: auto;
+}
+
+.flow h1,
+.flow h2,
+.flow h3,
+.flow h4,
+.flow h5,
+.flow h6 {
+    margin: 1.9em 0 1em;
+    font-weight: 700;
+    line-height: 1.25;
+    text-align: center;
+    text-wrap: balance;
+    hyphens: manual;
+    break-after: avoid;
+    break-inside: avoid;
+}
+
+.flow h1 { font-size: 1.7em; }
+
+.flow h2 { font-size: 1.42em; }
+
+.flow h3 { font-size: 1.2em; }
+
+.flow h4,
+.flow h5,
+.flow h6 {
+    font-size: 1.06em;
+}
+
+.flow .tl { display: block; }
+
+.flow .gap { height: 1em; }
+
+.flow .sub {
+    margin: 1.2em 0 .6em;
+    font-weight: 700;
+    text-align: center;
+    text-indent: 0;
+    break-after: avoid;
+}
+
+.flow .epi {
+    margin: 1em 0 1.5em 36%;
+    font-size: .92em;
+    font-style: italic;
+}
+
+.flow .epi p {
+    text-align: left;
+    text-indent: 0;
+}
+
+.flow .ta {
+    margin-top: .35em;
+    font-style: italic;
+    text-align: right;
+    text-indent: 0;
+}
+
+.flow .cite {
+    margin: 1em 0 1em 1.5em;
+    padding-left: 1em;
+    border-left: 2px solid var(--rule);
+    font-size: .95em;
+}
+
+.flow .poem { margin: 1.1em 0 1.1em 12%; }
+
+.flow .stanza {
+    margin-bottom: .9em;
+    break-inside: avoid;
+}
+
+.flow .v {
+    padding-left: 1.5em;
+    text-align: left;
+    text-indent: -1.5em;
+    hyphens: manual;
+}
+
+.flow figure {
+    margin: 1.2em 0;
+    text-align: center;
+    break-inside: avoid;
+}
+
+.flow img {
+    max-width: 100%;
+    height: auto;
+    max-height: calc(var(--page-height, 84vh) - 1.5em);
+    vertical-align: middle;
+}
+
+.flow .inl { max-height: 1.6em; }
+
+.flow .tw {
+    margin: 1.1em 0;
+    overflow-x: auto;
+}
+
+.is-paged .flow .tw { overflow-x: visible; }
+
+.flow table {
+    margin: 0 auto;
+    border-collapse: collapse;
+    font-size: .88em;
+    line-height: 1.35;
+}
+
+.flow td,
+.flow th {
+    padding: .4em .7em;
+    border: 1px solid var(--rule);
+    text-align: left;
+    vertical-align: top;
+}
+
+.flow a {
+    color: var(--accent);
+    text-decoration-thickness: 1px;
+    text-underline-offset: .16em;
+}
+
+.flow a[data-ref] { text-decoration: none; }
+
+.flow sup,
+.flow sub {
+    font-size: .72em;
+    line-height: 0;
+}
+
+.flow code,
+.flow kbd {
+    font-family: var(--font-mono);
+    font-size: .86em;
+}
+
+/* the title page: the cover, who wrote it, what it is called; the annotation reads as text */
+.flow .titlepage { padding: 1.2em 0 2em; }
+
+.flow .cover { margin: 0 0 1.8em; }
+
+.flow .cover img {
+    max-height: min(52vh, calc(var(--page-height, 84vh)*.56));
+    border-radius: 3px;
+    box-shadow: 0 14px 30px -16px #000a;
+}
+
+.flow .tp-author {
+    font-size: 1.02em;
+    letter-spacing: .02em;
+    text-align: center;
+    text-indent: 0;
+    hyphens: manual;
+}
+
+.flow .tp-title {
+    margin: .5em 0 .35em;
+    font-size: 2em;
+    line-height: 1.15;
+    letter-spacing: -.01em;
+}
+
+.flow .tp-title-long { font-size: 1.55em; }
+
+.flow .tp-title-longer { font-size: 1.28em; }
+
+.flow .tp-series {
+    color: var(--muted);
+    font-style: italic;
+    text-align: center;
+    text-indent: 0;
+}
+
+.flow .anno {
+    margin: 1.8em 0 0;
+    padding-top: 1.3em;
+    border-top: 1px solid var(--rule);
+    font-size: .92em;
+}
+
+.flow .anno p {
+    margin-bottom: .5em;
+    text-indent: 0;
+}
+
+.flow .cta {
+    margin-top: 1.8em;
+    text-align: center;
+    text-indent: 0;
+}
+
+.cta-note {
+    display: block;
+    margin-top: .9em;
+    color: var(--muted);
+    font: 13px/1.4 var(--font-ui);
+}
+
+.primary {
+    padding: 10px 18px;
+    border: 0;
+    border-radius: 9px;
+    background: var(--accent);
+    color: var(--paper);
+    font: 600 15px/1.2 var(--font-ui);
+    cursor: pointer;
+    transition: filter var(--speed) var(--ease);
+}
+
+.primary:hover { filter: brightness(1.12); }
+
+.primary:disabled {
+    cursor: default;
+    filter: grayscale(.7) opacity(.6);
+}
+
+/* ---------- page turning, the bottom bar ---------- */
+
+.nav {
+    position: absolute;
+    top: 50%;
+    z-index: 6;
+    display: none;
+    place-items: center;
+    width: 40px;
+    height: 76px;
+    margin-top: -38px;
+    border: 0;
+    border-radius: 10px;
+    background: none;
+    color: var(--muted);
+    opacity: .5;
+    cursor: pointer;
+    transition: opacity var(--speed) var(--ease), background-color var(--speed) var(--ease);
+}
+
+.is-paged.is-roomy .nav { display: grid; }
+
+.nav:hover {
+    background: var(--accent-soft);
+    opacity: 1;
+}
+
+.nav:disabled {
+    background: none;
+    opacity: .15;
+    cursor: default;
+}
+
+.nav-previous { left: 6px; }
+
+.nav-next { right: 6px; }
+
+.foot {
+    position: absolute;
+    inset: auto 0 0 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    height: var(--foot);
+    padding: 0 16px;
+    border-top: 1px solid var(--rule);
+    background: var(--panel);
+    color: var(--muted);
+    font-size: 12px;
+    transition: transform var(--speed) var(--ease), opacity var(--speed) var(--ease);
+    view-transition-name: foot;
+}
+
+.is-bars-off .foot {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(100%);
+}
+
+.is-bars-off .foot:focus-within {
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+}
+
+.foot-chapter {
+    flex: 0 1 26%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.foot-place {
+    flex: none;
+    font: 12px/1 var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* the reading line: how far in, with a tick where each chapter starts */
+.seek {
+    position: relative;
+    flex: 1;
+    min-width: 70px;
+    height: 24px;
+}
+
+.seek-track {
+    position: absolute;
+    inset: 10px 0 auto 0;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--rule);
+}
+
+.seek-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 0;
+    border-radius: 2px;
+    background: var(--accent);
+    transition: width var(--speed) var(--ease);
+}
+
+.seek-tick {
+    position: absolute;
+    top: -3px;
+    width: 1px;
+    height: 10px;
+    background: var(--muted);
+    opacity: .45;
+}
+
+.seek-thumb {
+    position: absolute;
+    top: -5px;
+    left: 0;
+    width: 14px;
+    height: 14px;
+    margin-left: -7px;
+    border: 2px solid var(--panel);
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+    transition: transform var(--speed) var(--ease), left var(--speed) var(--ease);
+}
+
+/* under the hand the line follows at once */
+.seek.is-held .seek-fill,
+.seek.is-held .seek-thumb {
+    transition: none;
+}
+
+.seek:hover .seek-thumb,
+.seek:focus-within .seek-thumb {
+    transform: scale(1.25);
+}
+
+.seek-input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+}
+
+/* shown while the bars are away: the page number, out of the text's way */
+.mini {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    z-index: 5;
+    padding: 4px 9px;
+    border-radius: 10px;
+    background: var(--paper);
+    color: var(--muted);
+    font: 11px/1 var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--speed) var(--ease);
+    view-transition-name: mini;
+}
+
+.is-bars-off .mini { opacity: 1; }
+
+/* ---------- panels: the contents slide in from the left edge, the others grow out of what called them ---------- */
+
+.morph { transform-origin: 0 0; }
+
+.scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 35;
+    background: var(--shade);
+    view-transition-name: scrim;
+}
+
+.drawer {
+    position: absolute;
+    inset: var(--bar) auto var(--foot) 0;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    width: min(380px, 90%);
+    border-right: 1px solid var(--rule);
+    background: var(--panel);
+    view-transition-name: drawer;
+}
+
+/* the drawer's shadow: to the right only, the same from top to bottom */
+.drawer::after {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 calc(100% + 1px);
+    width: 28px;
+    background: linear-gradient(to right, #00000024, #0000000d 40%, #0000);
+    pointer-events: none;
+}
+
+.panel-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 8px 12px 20px;
+    border-bottom: 1px solid var(--rule);
+}
+
+.panel-title {
+    margin: 0 auto 0 0;
+    font: 400 26px/1.1 var(--font-display);
+}
+
+.close {
+    font-size: 22px;
+    line-height: 1;
+}
+
+.toc-list {
+    position: relative;
+    flex: 1;
+    padding: 8px 8px 24px;
+    overflow-y: auto;
+}
+
+.toc-item {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: flex-end;
+    gap: 6px;
+    width: 100%;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: 7px;
+    background: none;
+    font-size: 14px;
+    line-height: 1.3;
+    text-align: left;
+    cursor: pointer;
+    transition: color var(--speed) var(--ease);
+}
+
+.toc-item[aria-current="true"] { color: var(--accent); }
+
+.toc-name { min-width: 0; }
+
+.toc-dots {
+    flex: 1;
+    min-width: 14px;
+    margin-bottom: .32em;
+    border-bottom: 1px dotted var(--muted);
+    opacity: .55;
+}
+
+.toc-number {
+    flex: none;
+    color: var(--muted);
+    font: 12px/1.5 var(--font-mono);
+    font-variant-numeric: tabular-nums;
+}
+
+.pop {
+    position: absolute;
+    top: calc(var(--bar) + 6px);
+    right: 8px;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: min(350px, calc(100% - 16px));
+    max-height: calc(100% - var(--bar) - 14px);
+    padding: 14px;
+    overflow-y: auto;
+    border: 1px solid var(--rule);
+    border-radius: 12px;
+    background: var(--panel);
+    box-shadow: 0 22px 44px -24px #000c;
+    view-transition-name: pop;
+}
+
+.row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.row-wide {
+    flex-direction: column;
+    align-items: stretch;
+}
+
+.row-label {
+    flex: 0 0 74px;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.row-wide .row-label { flex: none; }
+
+.row .seg { flex: 1; }
+
+.row .seg-option { padding: 0 6px; }
+
+.range {
+    flex: 1;
+    min-width: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+}
+
+.value {
+    flex: none;
+    min-width: 2.6em;
+    font: 12px/1 var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
+.step {
+    flex: none;
+    width: 36px;
+    height: 30px;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    background: var(--paper);
+    font-size: 13px;
+    cursor: pointer;
+    transition: border-color var(--speed) var(--ease);
+}
+
+.step:hover { border-color: var(--accent); }
+
+.fonts {
+    position: relative;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+}
+
+.font-option {
+    padding: 8px 10px;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    background: var(--paper);
+    font-size: 15px;
+    line-height: 1.2;
+    text-align: left;
+    cursor: pointer;
+    transition: color var(--speed) var(--ease);
+}
+
+.font-option[aria-checked="true"] { color: var(--accent); }
+
+/* ---------- the shelf ---------- */
+
+.sheet-box {
+    position: absolute;
+    inset: 0;
+    z-index: 50;
+    width: min(880px, calc(100% - 32px));
+    height: fit-content;
+    max-height: calc(100% - 32px);
+    margin: auto;
+    padding: 0 22px 22px;
+    overflow-y: auto;
+    border: 1px solid var(--rule);
+    border-radius: 14px;
+    background: var(--panel);
+    box-shadow: 0 34px 70px -34px #000d;
+    view-transition-name: sheet;
+}
+
+.sheet-box .panel-head {
+    padding: 20px 0 0;
+    border-bottom: 0;
+}
+
+.sheet-box .panel-title { font-size: 34px; }
+
+.shelf-open {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+    margin: 14px 0 20px;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.cards {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 14px;
+}
+
+.card {
+    position: relative;
+    border: 1px solid var(--rule);
+    border-radius: 10px;
+    background: var(--card);
+}
+
+.card-open {
+    display: flex;
+    gap: 12px;
+    width: 100%;
+    height: 100%;
+    padding: 12px;
+    border: 0;
+    border-radius: 10px;
+    background: none;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--speed) var(--ease);
+}
+
+.card-open:hover { background: var(--accent-soft); }
+
+.card-cover {
+    flex: none;
+    width: 64px;
+    height: 96px;
+    border-radius: 4px;
+    object-fit: cover;
+    box-shadow: 0 6px 14px -8px #000a;
+}
+
+.card-cover-blank {
+    display: grid;
+    place-items: center;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font: 400 30px/1 var(--font-display);
+}
+
+.card-text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    padding-right: 18px;
+}
+
+.card-author {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.card-title {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+}
+
+.card-meta {
+    margin-top: auto;
+    overflow: hidden;
+    color: var(--muted);
+    font: 11px/1.5 var(--font-mono);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.card.is-current .card-meta { color: var(--accent); }
+
+.card-progress {
+    height: 4px;
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--rule);
+}
+
+.card-progress-fill {
+    height: 100%;
+    border-radius: 2px;
+    background: var(--accent);
+}
+
+.card-delete {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: var(--muted);
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+    transition: background-color var(--speed) var(--ease), color var(--speed) var(--ease);
+}
+
+.card-delete:hover {
+    background: var(--accent-soft);
+    color: var(--danger);
+}
+
+.note-line {
+    max-width: 62ch;
+    margin: 18px 0 0;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.server-form {
+    display: grid;
+    gap: 8px;
+    max-width: 480px;
+    margin: 16px 0 0;
+}
+
+.server-form .note-line { margin: 0 0 6px; }
+
+.field-label {
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.field {
+    width: 100%;
+    min-width: 0;
+    height: 38px;
+    padding: 0 12px;
+    border: 1px solid var(--rule);
+    border-radius: 9px;
+    background: var(--paper);
+}
+
+.server-go { margin-top: 6px; }
+
+.server-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+    margin: 16px 0 20px;
+}
+
+.server-head .field {
+    flex: 1 1 220px;
+    width: auto;
+}
+
+.link-button {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font-size: 13px;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+.more {
+    margin-top: 16px;
+    padding: 8px 14px;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    background: var(--paper);
+    cursor: pointer;
+    transition: border-color var(--speed) var(--ease);
+}
+
+.more:hover { border-color: var(--accent); }
+
+.file-input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+
+/* ---------- a footnote, a notice, the drop target ---------- */
+
+.notepop {
+    position: absolute;
+    inset: auto 0 calc(var(--foot) + 14px) 0;
+    z-index: 45;
+    width: min(580px, calc(100% - 24px));
+    max-height: 46%;
+    margin: 0 auto;
+    padding: 14px 48px 16px 18px;
+    overflow-y: auto;
+    border: 1px solid var(--rule);
+    border-left: 3px solid var(--accent);
+    border-radius: 10px;
+    background: var(--panel);
+    box-shadow: 0 22px 44px -22px #000c;
+    font-family: var(--font-read);
+    font-size: calc(var(--size)*.9);
+    line-height: 1.5;
+    view-transition-name: notepop;
+}
+
+.notepop .close {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+}
+
+.notepop p { margin: 0 0 .5em; }
+
+.notepop img { max-width: 100%; }
+
+.note-number {
+    margin-bottom: .3em;
+    color: var(--accent);
+    font: 12px/1.4 var(--font-mono);
+}
+
+.toast {
+    position: absolute;
+    inset: auto 0 calc(var(--foot) + 16px) 0;
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    width: fit-content;
+    max-width: min(540px, calc(100% - 24px));
+    margin: 0 auto;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: var(--ink);
+    color: var(--paper);
+    box-shadow: 0 14px 30px -14px #000c;
+    font-size: 14px;
+    view-transition-name: toast;
+}
+
+.toast-action {
+    flex: none;
+    padding: 0;
+    border: 0;
+    background: none;
+    font-weight: 600;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+.drop {
+    position: absolute;
+    inset: 10px;
+    z-index: 70;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    border: 2px dashed var(--accent);
+    border-radius: 16px;
+    background: var(--paper);
+    color: var(--accent);
+    font: 400 30px/1.2 var(--font-display);
+    text-align: center;
+    opacity: .94;
+    pointer-events: none;
+}
+
+@media (hover: none) {
+    .is-paged.is-roomy .nav { display: none; }
+}
+
+@media (max-width: 640px) {
+    .bar-label { display: none; }
+}
+
+@media (max-width: 560px) {
+    .bar .seg { display: none; }
+
+    .foot-chapter { display: none; }
+
+    .sheet-box .seg {
+        order: 3;
+        width: 100%;
+    }
+}
+</style>
+<script>
+document.documentElement.dataset.theme = theme_read();
+document.documentElement.classList.toggle('is-pending', is_book_saved());
+
+// The theme picked here, else the one an earlier version of the page saved, else the OS setting.
+function theme_read()
+{
+    try {
+        const theme = localStorage.getItem('fb2r:theme');
+        if ((theme === 'light') || (theme === 'dark')) {
+            return theme;
+        }
+        const settings = JSON.parse(localStorage.getItem('fb2r:settings'));
+        if (settings && ((settings.theme === 'light') || (settings.theme === 'dark'))) {
+            return settings.theme;
+        }
+    }
+    catch (error) {
+        console.warn(error);
+    }
+    return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+// A book was open last time: the built-in guide stays unseen until that book is back in place.
+function is_book_saved()
+{
+    try {
+        return localStorage.getItem('fb2r:last') !== null;
+    }
+    catch (error) {
+        console.warn(error);
+    }
+    return false;
+}
+</script>
+</head>
+<body>
+<div class="app" id="app">
+
+<header class="bar" id="bar">
+    <button class="bar-button" id="toc_button" type="button" aria-label="Contents" title="Contents">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></svg>
+    </button>
+    <div class="bar-title">
+        <span class="bar-book" id="book_title">FB2 Reader</span>
+        <span class="bar-chapter" id="chapter_title">A short guide</span>
+    </div>
+    <div class="bar-tools">
+        <button class="bar-button" id="books_button" type="button" title="Shelf: open a file or a recent book">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V5.5A1.5 1.5 0 0 1 5.5 4H8v16H4ZM8 4h4v16H8M14.6 6.1l3.3-.9 3.5 13.6-3.3.9z"/></svg>
+            <span class="bar-label">Books</span>
+        </button>
+        <div class="seg" id="bar_mode" role="radiogroup" aria-label="Reading mode"></div>
+        <button class="bar-button bar-aa" id="settings_button" type="button" aria-label="Font and layout" title="Font, size, margins">Aa</button>
+        <claude-header></claude-header>
+        <div class="theme">
+            <button class="bar-button" id="theme_button" type="button" aria-label="Light theme. Switch to dark theme."><!-- theme-icons --><!-- Docusaurus icons: MIT, Copyright Facebook, Inc. and its affiliates. --><svg class="theme-icon theme-light" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M12,9c1.65,0,3,1.35,3,3s-1.35,3-3,3s-3-1.35-3-3S10.35,9,12,9 M12,7c-2.76,0-5,2.24-5,5s2.24,5,5,5s5-2.24,5-5 S14.76,7,12,7L12,7z M2,13l2,0c0.55,0,1-0.45,1-1s-0.45-1-1-1l-2,0c-0.55,0-1,0.45-1,1S1.45,13,2,13z M20,13l2,0c0.55,0,1-0.45,1-1 s-0.45-1-1-1l-2,0c-0.55,0-1,0.45-1,1S19.45,13,20,13z M11,2v2c0,0.55,0.45,1,1,1s1-0.45,1-1V2c0-0.55-0.45-1-1-1S11,1.45,11,2z M11,20v2c0,0.55,0.45,1,1,1s1-0.45,1-1v-2c0-0.55-0.45-1-1-1C11.45,19,11,19.45,11,20z M5.99,4.58c-0.39-0.39-1.03-0.39-1.41,0 c-0.39,0.39-0.39,1.03,0,1.41l1.06,1.06c0.39,0.39,1.03,0.39,1.41,0s0.39-1.03,0-1.41L5.99,4.58z M18.36,16.95 c-0.39-0.39-1.03-0.39-1.41,0c-0.39,0.39-0.39,1.03,0,1.41l1.06,1.06c0.39,0.39,1.03,0.39,1.41,0c0.39-0.39,0.39-1.03,0-1.41 L18.36,16.95z M19.42,5.99c0.39-0.39,0.39-1.03,0-1.41c-0.39-0.39-1.03-0.39-1.41,0l-1.06,1.06c-0.39,0.39-0.39,1.03,0,1.41 s1.03,0.39,1.41,0L19.42,5.99z M7.05,18.36c0.39-0.39,0.39-1.03,0-1.41c-0.39-0.39-1.03-0.39-1.41,0l-1.06,1.06 c-0.39,0.39-0.39,1.03,0,1.41s1.03,0.39,1.41,0L7.05,18.36z"/></svg><svg class="theme-icon theme-dark" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M9.37,5.51C9.19,6.15,9.1,6.82,9.1,7.5c0,4.08,3.32,7.4,7.4,7.4c0.68,0,1.35-0.09,1.99-0.27C17.45,17.19,14.93,19,12,19 c-3.86,0-7-3.14-7-7C5,9.07,6.81,6.55,9.37,5.51z M12,3c-4.97,0-9,4.03-9,9s4.03,9,9,9s9-4.03,9-9c0-0.46-0.04-0.92-0.1-1.36 c-0.98,1.37-2.58,2.26-4.4,2.26c-2.98,0-5.4-2.42-5.4-5.4c0-1.81,0.89-3.42,2.26-4.4C12.92,3.04,12.46,3,12,3L12,3z"/></svg><!-- /theme-icons --></button>
+        </div>
+    </div>
+</header>
+
+<main class="stage" id="stage" tabindex="-1">
+<article class="flow" id="flow" lang="en">
+<section class="titlepage">
+<p class="tp-author">Built-in sample book</p>
+<h1 class="tp-title">FB2 Reader</h1>
+<p class="tp-series">A short guide that doubles as a look at how a book appears here</p>
+<p class="cta"><button class="primary" type="button" data-pick>Open an FB2 file…</button><small class="cta-note">Or drop a .fb2, .fb2.zip or .fbz file anywhere in this window.</small></p>
+</section>
+<div>
+<section class="chapter">
+<h2 data-toc="1"><span class="tl">Opening a book</span></h2>
+<p>Press Books in the top bar and choose a file, or drop the file into the window. The reader takes plain .fb2 files, .fb2.zip and .fbz archives, and text in UTF-8 or Windows-1251.</p>
+<p>The file is not sent anywhere. It is read right in the browser and kept there on the shelf, so the book opens by itself next time.</p>
+<p>The shelf holds every book you have opened, each with its cover and how much of it you have read. Remove one with its cross; the notice that follows lets you take it back.</p>
+</section>
+<section class="chapter">
+<h2 data-toc="1"><span class="tl">Two ways to read</span></h2>
+<p>In scroll mode the text runs as one long ribbon, like a web page. The bars hide as you scroll down and come back as you scroll up.</p>
+<p>In page mode the text is cut into screens, like a printed book. Turn pages with the ← and → keys, the space bar, the mouse wheel, a swipe, or a press on the left or right edge of the page. A press in the middle hides and shows the bars. On a wide screen the pages stand two to a spread.</p>
+<p>Switch modes with the buttons in the top bar or in the Aa settings. You stay on the same line when you switch.</p>
+</section>
+<section class="chapter">
+<h2 data-toc="1"><span class="tl">Font, size and theme</span></h2>
+<p>The Aa button opens the settings. There are twelve fonts: ten web fonts that cover Cyrillic as well as Latin, from the bookish Literata to the typewriter-like PT Mono, and two system fonts for when you are offline.</p>
+<p>Change the size with the slider or the <kbd>+</kbd> and <kbd>−</kbd> keys, from 12 to 34 pixels. Line spacing, margins and alignment are set next to it.</p>
+<p>The sun or the crescent at the right end of the top bar shows the theme you are in, light or dark, and a press switches to the other.</p>
+</section>
+<section class="chapter">
+<h2 data-toc="1"><span class="tl">Your place is kept for you</span></h2>
+<p>There is no bookmark to set. The reader remembers the line where you stopped, separately for each book. Next time it opens the last book at the same place, in the same mode and font.</p>
+<p>The place is tied to the text, not to a page number. So it holds when you change the font, turn your phone, or move between scroll and pages.</p>
+<p>If the browser clears its data, open the same file again. When the reader is open in Claude, your place is also kept in your private storage for this page, so the same file on another device opens where you stopped.</p>
+</section>
+<section class="chapter">
+<h2 data-toc="1"><span class="tl">A library on your own server</span></h2>
+<p>You can keep your books on a server of your own instead of as files on every device. Open Books, switch to the On a server tab, and enter the API address and the token if the server asks for one. The reader shows a searchable catalogue, downloads the book you pick and puts it on the shelf.</p>
+<p>For books from the server, your place is kept there too, so the book opens at the same spot on another device. What the server must do is described in the file fb2-library-api.yaml.</p>
+<p>Inside Claude, pages may not call other sites. To use a server, save the reader as an .html file and open it in your browser.</p>
+</section>
+<section class="chapter">
+<h2 data-toc="1"><span class="tl">Contents and footnotes</span></h2>
+<p>The button at the top left opens the table of contents, with a page number beside each chapter. The current chapter is always shown in the top bar, and the line at the bottom, ticked where each chapter starts, jumps anywhere in the book.</p>
+<p>Footnotes open over the text, so you never leave the page. Try pressing the number<sup><a href="#" data-ref="n1">1</a></sup>.</p>
+<p>Epigraphs, quotations, tables, pictures and verse from the file are shown as they should be:</p>
+<div class="poem"><div class="stanza">
+<p class="v">Tyger Tyger, burning bright,</p>
+<p class="v">In the forests of the night;</p>
+<p class="v">What immortal hand or eye,</p>
+<p class="v">Could frame thy fearful symmetry?</p>
+</div><p class="ta">William Blake, “The Tyger”</p></div>
+</section>
+<section class="chapter">
+<h2 data-toc="1"><span class="tl">Keys</span></h2>
+<div class="tw"><table>
+<tr><th>Key</th><th>What it does</th></tr>
+<tr><td>← →, PgUp PgDn, Space</td><td>Turns pages back and forward</td></tr>
+<tr><td>Home, End</td><td>Goes to the start or the end of the book</td></tr>
+<tr><td>+ and −</td><td>Changes the font size</td></tr>
+<tr><td>Esc</td><td>Closes a panel and brings the bars back</td></tr>
+</table></div>
+</section>
+</div>
+<div class="part-notes">
+<h2 data-toc="1"><span class="tl">Notes</span></h2>
+<section data-fb-id="n1">
+<h3><span class="tl">1</span></h3>
+<p>This is what a footnote looks like. In real books you will find translations of foreign phrases and editors’ remarks here.</p>
+</section>
+</div>
+</article>
+<div class="pad" id="pad" aria-hidden="true"></div>
+</main>
+
+<button class="nav nav-previous" id="previous_button" type="button" aria-label="Previous page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5 8 12l6.5 7"/></svg></button>
+<button class="nav nav-next" id="next_button" type="button" aria-label="Next page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5 16 12l-6.5 7"/></svg></button>
+
+<footer class="foot" id="foot">
+    <span class="foot-chapter" id="foot_chapter">Beginning</span>
+    <div class="seek">
+        <div class="seek-track" id="seek_track">
+            <div class="seek-fill" id="seek_fill"></div>
+            <div class="seek-thumb" id="seek_thumb"></div>
+        </div>
+        <input class="seek-input" id="seek" type="range" min="0" max="1000" step="1" value="0" aria-label="Position in the book">
+    </div>
+    <output class="foot-place" id="foot_place" for="seek">p. 1</output>
+</footer>
+<div class="mini" id="mini" aria-hidden="true">1</div>
+
+<div class="scrim" id="scrim" hidden></div>
+
+<aside class="drawer" id="toc" hidden aria-label="Contents">
+    <div class="panel-head">
+        <h2 class="panel-title">Contents</h2>
+        <button class="bar-button close" type="button" data-close aria-label="Close">×</button>
+    </div>
+    <nav class="toc-list" id="toc_list"></nav>
+</aside>
+
+<section class="pop morph" id="settings" hidden aria-label="Reading settings">
+    <div class="row">
+        <span class="row-label" id="mode_label">Mode</span>
+        <div class="seg" id="setting_mode" role="radiogroup" aria-labelledby="mode_label"></div>
+    </div>
+    <div class="row">
+        <label class="row-label" for="size_range">Size</label>
+        <button class="step" id="smaller_button" type="button" aria-label="Smaller">A−</button>
+        <input class="range" id="size_range" type="range" min="12" max="34" step="1" value="19">
+        <button class="step" id="larger_button" type="button" aria-label="Larger">A+</button>
+        <output class="value" id="size_value" for="size_range">19</output>
+    </div>
+    <div class="row">
+        <label class="row-label" for="line_height_range">Spacing</label>
+        <input class="range" id="line_height_range" type="range" min="1.2" max="2" step="0.05" value="1.55">
+        <output class="value" id="line_height_value" for="line_height_range">1.55</output>
+    </div>
+    <div class="row">
+        <span class="row-label" id="margins_label">Margins</span>
+        <div class="seg" id="setting_margins" role="radiogroup" aria-labelledby="margins_label"></div>
+    </div>
+    <div class="row">
+        <span class="row-label" id="align_label">Text</span>
+        <div class="seg" id="setting_align" role="radiogroup" aria-labelledby="align_label"></div>
+    </div>
+    <div class="row row-wide">
+        <span class="row-label" id="font_label">Font</span>
+        <div class="fonts" id="setting_font" role="radiogroup" aria-labelledby="font_label"></div>
+    </div>
+</section>
+
+<div class="sheet-box morph" id="shelf" hidden role="dialog" aria-modal="true" aria-labelledby="shelf_title">
+    <div class="panel-head">
+        <h2 class="panel-title" id="shelf_title">Shelf</h2>
+        <div class="seg" id="shelf_tabs" role="radiogroup" aria-label="Where the books are"></div>
+        <button class="bar-button close" type="button" data-close aria-label="Close">×</button>
+    </div>
+    <div id="pane_local">
+        <div class="shelf-open">
+            <button class="primary" type="button" data-pick>Open a file…</button>
+            <span>Takes .fb2, .fb2.zip and .fbz. You can also drop a file into the window.</span>
+        </div>
+        <div class="cards" id="cards"></div>
+        <p class="note-line" id="shelf_note"></p>
+    </div>
+    <div id="pane_server" hidden>
+        <p class="note-line" id="api_blocked" hidden>The reader is open inside Claude, where pages may not call other sites, so a server library cannot be reached from here. Save the reader as an .html file and open it in your browser to connect.</p>
+        <form class="server-form" id="api_form" novalidate>
+            <p class="note-line">The reader can take books from your own server and keep your place in each book there. What the server must do is described in the file fb2-library-api.yaml.</p>
+            <label class="field-label" for="api_url">API address</label>
+            <input class="field" id="api_url" name="api_url" type="url" placeholder="http://localhost:8787/api/v1" autocomplete="url" spellcheck="false">
+            <label class="field-label" for="api_token">Token, if the server asks for one. Kept in this browser</label>
+            <input class="field" id="api_token" name="api_token" type="password" autocomplete="off" spellcheck="false">
+            <div><button class="primary server-go" id="connect_button" type="submit">Connect</button></div>
+        </form>
+        <div id="api_library" hidden>
+            <div class="server-head">
+                <strong id="server_name"></strong>
+                <input class="field" id="api_search" type="search" placeholder="Title or author" aria-label="Search the library" spellcheck="false">
+                <button class="link-button" id="disconnect_button" type="button">Disconnect</button>
+            </div>
+            <div class="cards" id="server_cards"></div>
+            <button class="more" id="more_button" type="button" hidden>Show more</button>
+        </div>
+        <p class="note-line" id="api_message" role="status" aria-live="polite"></p>
+    </div>
+</div>
+<input class="file-input" id="file" type="file" tabindex="-1" aria-hidden="true">
+
+<div class="notepop morph" id="note" hidden role="dialog" aria-label="Footnote">
+    <button class="bar-button close" type="button" data-close aria-label="Close footnote">×</button>
+    <div id="note_body"></div>
+</div>
+<div class="toast" id="toast" hidden role="status" aria-live="polite"></div>
+<div class="drop" id="drop" hidden>Drop the file to open the book</div>
+
+</div>
+
+<script>
+let theme = document.documentElement.dataset.theme;
+let book = null;
+let blocks = [];
+let block_starts = [];
+let block_lengths = [];
+let chars_total = 1;
+let toc_items = [];
+let element_by_fb_id = new Map();
+let place = {block: 0, offset: 0};
+let anchor = {block: 0, offset: 0};
+let room = null;
+let paging = null;
+let frozen_count = 0;
+let last_scroll_top = 0;
+let layout_cost = 0;
+let layout_timer = 0;
+let save_timer = 0;
+let snap_timer = 0;
+let search_timer = 0;
+let scroll_frame = 0;
+let toc_index = -1;
+let mount_seq = 0;
+let view_seq = 0;
+let view_transition = null;
+let press_frame_id = 0;
+let shelf_seq = 0;
+let open_panel = null;
+let panel_origin = null;
+let last_focus = null;
+let closed_at = 0;
+let toast_timer = 0;
+let toast_ticket = 0;
+let shelf_db = null;
+let shelf_books = [];
+let shelf_tab = 'local';
+let shelf_selected_uid = null;
+let api_config = null;
+let api_books = [];
+let api_total = 0;
+let api_query = '';
+let api_seq = 0;
+let api_timer = 0;
+let cloud_collection = null;
+let cloud_timer = 0;
+let drag_depth = 0;
+let wheel_time = 0;
+let wheel_turn_time = 0;
+let touch_point = null;
+let stage_width = 0;
+let stage_height = 0;
+let is_seeking = false;
+let is_api_loaded = false;
+let is_policy_blocked = false;
+let is_started = false;
+let is_shelf_stored = true;
+
+const DURATION = 400;
+const EASE = [0.2, 0.8, 0.2, 1];
+const EASING = `cubic-bezier(${EASE.join(', ')})`;
+const TOP_EDGE = 62;
+const PAGE_TOP = 58;
+const PAGE_BOTTOM = 54;
+const SIZE_MIN = 12;
+const SIZE_MAX = 34;
+const UNDO_MS = 8000;
+const GUIDE_UID = 'guide';
+const BLOCK_TAGS = new Set(['section', 'title', 'p', 'empty-line', 'subtitle', 'epigraph', 'cite', 'annotation', 'poem', 'stanza', 'v', 'text-author', 'date', 'image', 'table']);
+const MODES = [
+    {value: 'scroll', label: 'Scroll', icon: 'M7 3.5h10v17H7zM12 8v8M9.6 13.6 12 16l2.4-2.4'},
+    {value: 'paged', label: 'Pages', icon: 'M12 6.2C10 5 7.5 4.6 4 4.7v13c3.5-.1 6 .3 8 1.5 2-1.2 4.5-1.6 8-1.5v-13c-3.5-.1-6 .3-8 1.5ZM12 6.2v13'},
+];
+const MARGINS = [
+    {value: 'narrow', label: 'Narrow', measure: 44, side: 0.03},
+    {value: 'medium', label: 'Medium', measure: 34, side: 0.06},
+    {value: 'wide', label: 'Wide', measure: 27, side: 0.11},
+];
+const ALIGNS = [{value: 'justify', label: 'Justified'}, {value: 'left', label: 'Left'}];
+const SHELF_TABS = [{value: 'local', label: 'In this browser'}, {value: 'server', label: 'On a server'}];
+const FONTS = [
+    {value: 'literata', label: 'Literata', family: '"Literata", Georgia, "Times New Roman", serif', google: null},
+    {value: 'ptserif', label: 'PT Serif', family: '"PT Serif", Georgia, serif', google: 'PT+Serif:ital,wght@0,400;0,700;1,400;1,700'},
+    {value: 'lora', label: 'Lora', family: '"Lora", Georgia, serif', google: 'Lora:ital,wght@0,400;0,700;1,400;1,700'},
+    {value: 'garamond', label: 'EB Garamond', family: '"EB Garamond", Georgia, serif', google: 'EB+Garamond:ital,wght@0,400;0,700;1,400;1,700'},
+    {value: 'merri', label: 'Merriweather', family: '"Merriweather", Georgia, serif', google: 'Merriweather:ital,wght@0,400;0,700;1,400;1,700'},
+    {value: 'oldstd', label: 'Old Standard', family: '"Old Standard TT", "Times New Roman", serif', google: null},
+    {value: 'ptsans', label: 'PT Sans', family: '"PT Sans", system-ui, sans-serif', google: 'PT+Sans:ital,wght@0,400;0,700;1,400;1,700'},
+    {value: 'plex', label: 'IBM Plex Sans', family: '"IBM Plex Sans", system-ui, sans-serif', google: 'IBM+Plex+Sans:ital,wght@0,400;0,700;1,400;1,700'},
+    {value: 'golos', label: 'Golos Text', family: '"Golos Text", system-ui, sans-serif', google: null},
+    {value: 'ptmono', label: 'PT Mono', family: '"PT Mono", ui-monospace, monospace', google: null},
+    {value: 'sysserif', label: 'System serif', family: 'Georgia, "Times New Roman", serif', google: null},
+    {value: 'syssans', label: 'System sans', family: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', google: null},
+];
+const root = document.documentElement;
+const app = document.getElementById('app');
+const stage = document.getElementById('stage');
+const flow = document.getElementById('flow');
+const pad = document.getElementById('pad');
+const seek = document.getElementById('seek');
+const toast = document.getElementById('toast');
+const scrim = document.getElementById('scrim');
+const toc_list = document.getElementById('toc_list');
+const cards = document.getElementById('cards');
+const server_cards = document.getElementById('server_cards');
+const panel_by_name = {toc: document.getElementById('toc'), settings: document.getElementById('settings'), shelf: document.getElementById('shelf'), note: document.getElementById('note')};
+const settings = {mode: 'scroll', font: 'literata', size: 19, line_height: 1.55, margins: 'medium', align: 'justify'};
+const memory = new Map();
+const fonts_loaded = new Set();
+const cover_url_by_uid = new Map();
+const scroll_run_by_scroller = new Map();
+const press_points = [];
+const api_sync_by_uid = new Map();
+const cloud_sync_by_uid = new Map();
+const guide_nodes = Array.from(flow.childNodes, v => v.cloneNode(true));
+const reduce_motion = matchMedia('(prefers-reduced-motion: reduce)');
+const is_in_claude = Boolean(window.claude && window.claude.use);
+
+main();
+
+function main()
+{
+    settings_adopt(storage_get('fb2r:settings', null));
+    api_config = api_config_read();
+    controls_build();
+    events_bind();
+    refresh_theme_labels();
+    reader_boot();
+}
+
+// A republish reloads the page for whoever has it open: the settings and the place are carried across.
+function reader_boot()
+{
+    const hot = window.claude && window.claude.hot;
+    if (!hot) {
+        reader_start({});
+        return;
+    }
+    try {
+        hot.snapshot(reader_snapshot);
+    }
+    catch (error) {
+        console.warn(error);
+    }
+    if (!hot.ready) {
+        reader_start(hot.data || {});
+        return;
+    }
+    hot.ready(v => reader_start(v || {}));
+    setTimeout(reader_start, 1500, {});
+}
+
+function reader_snapshot()
+{
+    return {
+        settings: {mode: settings.mode, font: settings.font, size: settings.size, line_height: settings.line_height, margins: settings.margins, align: settings.align},
+        book_uid: book ? book.uid : null,
+        place: book ? place_record() : null,
+        api_url: document.getElementById('api_url').value,
+    };
+}
+
+// Reopens the last book where the reader stopped, or shows the built-in guide.
+async function reader_start(carry)
+{
+    if (is_started) {
+        return;
+    }
+    is_started = true;
+    settings_adopt(carry.settings);
+    if (carry.book_uid && carry.place && !storage_get(place_key(carry.book_uid), null)) {
+        storage_put(place_key(carry.book_uid), carry.place);
+    }
+    if (typeof carry.api_url === 'string') {
+        document.getElementById('api_url').value = carry.api_url;
+    }
+    settings_apply();
+    setTimeout(() => root.classList.remove('is-pending'), 6000);
+    try {
+        const is_opened = await book_open_last(storage_get('fb2r:last', null) || carry.book_uid);
+        if (!is_opened) {
+            await book_mount_guide();
+        }
+    }
+    finally {
+        root.classList.remove('is-pending');
+    }
+    shelf_purge();
+    refresh_shelf();
+    cloud_init(true);
+}
+
+function controls_build()
+{
+    seg_fill(document.getElementById('bar_mode'), MODES, true);
+    seg_fill(document.getElementById('setting_mode'), MODES, false);
+    seg_fill(document.getElementById('setting_margins'), MARGINS, false);
+    seg_fill(document.getElementById('setting_align'), ALIGNS, false);
+    seg_fill(document.getElementById('shelf_tabs'), SHELF_TABS, false);
+    const fonts = document.getElementById('setting_font');
+    fonts.append(mark_make('mark mark-font'));
+    for (const font of FONTS) {
+        const button = el_make('button', 'font-option');
+        button.type = 'button';
+        button.setAttribute('role', 'radio');
+        button.dataset.value = font.value;
+        button.style.fontFamily = font.family;
+        button.textContent = font.label;
+        fonts.append(button);
+    }
+    toc_list.append(mark_make('mark mark-toc'));
+    cards.append(mark_make('mark mark-card'));
+    server_cards.append(mark_make('mark mark-card'));
+}
+
+function events_bind()
+{
+    document.getElementById('toc_button').addEventListener('click', click_icon_contents);
+    document.getElementById('books_button').addEventListener('click', click_books);
+    document.getElementById('settings_button').addEventListener('click', click_aa);
+    document.getElementById('theme_button').addEventListener('click', click_theme);
+    document.getElementById('previous_button').addEventListener('click', click_icon_previous);
+    document.getElementById('next_button').addEventListener('click', click_icon_next);
+    document.getElementById('smaller_button').addEventListener('click', click_smaller);
+    document.getElementById('larger_button').addEventListener('click', click_larger);
+    document.getElementById('disconnect_button').addEventListener('click', click_disconnect);
+    document.getElementById('more_button').addEventListener('click', click_show_more);
+    document.getElementById('bar_mode').addEventListener('click', click_mode);
+    document.getElementById('setting_mode').addEventListener('click', click_mode);
+    document.getElementById('setting_margins').addEventListener('click', click_margins);
+    document.getElementById('setting_align').addEventListener('click', click_align);
+    document.getElementById('setting_font').addEventListener('click', click_font);
+    document.getElementById('shelf_tabs').addEventListener('click', click_shelf_tab);
+    document.getElementById('size_range').addEventListener('input', input_size);
+    document.getElementById('line_height_range').addEventListener('input', input_line_height);
+    document.getElementById('api_form').addEventListener('submit', submit_api_form);
+    document.getElementById('api_search').addEventListener('input', input_api_search);
+    document.getElementById('file').addEventListener('change', change_file);
+    toc_list.addEventListener('click', click_toc_list);
+    cards.addEventListener('click', click_cards);
+    server_cards.addEventListener('click', click_server_cards);
+    scrim.addEventListener('click', click_scrim);
+    seek.addEventListener('input', input_seek);
+    seek.addEventListener('change', change_seek);
+    stage.addEventListener('click', click_stage);
+    stage.addEventListener('scroll', scroll_stage, {passive: true});
+    stage.addEventListener('wheel', wheel_stage, {passive: false});
+    stage.addEventListener('touchstart', touchstart_stage, {passive: true});
+    stage.addEventListener('touchend', touchend_stage, {passive: true});
+    stage.addEventListener('mousemove', mousemove_stage);
+    document.addEventListener('click', click_document);
+    document.addEventListener('pointerdown', pointerdown_document, true);
+    document.addEventListener('keydown', keydown_document);
+    document.addEventListener('visibilitychange', visibilitychange_document);
+    document.addEventListener('securitypolicyviolation', securitypolicyviolation_document);
+    window.addEventListener('pagehide', pagehide_window);
+    window.addEventListener('dragenter', dragenter_window);
+    window.addEventListener('dragover', v => v.preventDefault());
+    window.addEventListener('dragleave', dragleave_window);
+    window.addEventListener('drop', drop_window);
+    new ResizeObserver(resize_stage).observe(stage);
+    if (document.fonts && document.fonts.addEventListener) {
+        document.fonts.addEventListener('loadingdone', loadingdone_fonts);
+    }
+}
+
+/* ---------- clicks ---------- */
+
+function click_icon_contents(event)
+{
+    panel_toggle('toc', event.currentTarget);
+}
+
+function click_books(event)
+{
+    panel_toggle('shelf', event.currentTarget);
+}
+
+function click_aa(event)
+{
+    panel_toggle('settings', event.currentTarget);
+}
+
+function click_theme()
+{
+    theme = (theme === 'dark') ? 'light' : 'dark';
+    view_change('fade', () => theme_write(theme));
+}
+
+function click_icon_previous()
+{
+    page_turn(-1);
+}
+
+function click_icon_next()
+{
+    page_turn(1);
+}
+
+function click_smaller()
+{
+    setting_change('size', settings.size - 1);
+}
+
+function click_larger()
+{
+    setting_change('size', settings.size + 1);
+}
+
+function click_mode(event)
+{
+    const option = event.target.closest('.seg-option');
+    if (option) {
+        setting_change('mode', option.dataset.value);
+    }
+}
+
+function click_margins(event)
+{
+    const option = event.target.closest('.seg-option');
+    if (option) {
+        setting_change('margins', option.dataset.value);
+    }
+}
+
+function click_align(event)
+{
+    const option = event.target.closest('.seg-option');
+    if (option) {
+        setting_change('align', option.dataset.value);
+    }
+}
+
+function click_font(event)
+{
+    const option = event.target.closest('.font-option');
+    if (option) {
+        setting_change('font', option.dataset.value);
+    }
+}
+
+function click_shelf_tab(event)
+{
+    const option = event.target.closest('.seg-option');
+    if (option && (option.dataset.value !== shelf_tab)) {
+        shelf_tab_show(option.dataset.value, true);
+    }
+}
+
+function click_disconnect()
+{
+    api_disconnect();
+}
+
+function click_show_more()
+{
+    refresh_catalogue(true);
+}
+
+function click_open_file()
+{
+    document.getElementById('file').click();
+}
+
+function click_toc_list(event)
+{
+    const button = event.target.closest('.toc-item');
+    if (!button) {
+        return;
+    }
+    const item = toc_items[Number(button.dataset.index)];
+    if (stage.clientWidth < 700) {
+        // the drawer covers the text: the place changes under it, and the drawer leaving shows it
+        place_go({block: item.block, offset: 0}, false);
+        panel_hide(false);
+        return;
+    }
+    place_jump({block: item.block, offset: 0});
+}
+
+function click_cards(event)
+{
+    const card = event.target.closest('.card');
+    if (!card) {
+        return;
+    }
+    if (event.target.closest('.card-delete')) {
+        book_trash(card.dataset.uid);
+        return;
+    }
+    book_open_from_shelf(card.dataset.uid);
+}
+
+function click_server_cards(event)
+{
+    const card = event.target.closest('.card');
+    if (card) {
+        book_open_remote(card.dataset.uid);
+    }
+}
+
+function click_scrim()
+{
+    panel_hide(true);
+}
+
+// A press on the text: the edges of a page turn it, anywhere else shows or hides the bars.
+function click_stage(event)
+{
+    if (event.target.closest('a, button, input, label')) {
+        return;
+    }
+    const selection = getSelection();
+    if ((Date.now() - closed_at < 350) || (selection && !selection.isCollapsed)) {
+        return;
+    }
+    if (!paging) {
+        bars_show(app.classList.contains('is-bars-off'));
+        return;
+    }
+    const box = stage.getBoundingClientRect();
+    const x = (event.clientX - box.left)/box.width;
+    if (x < 0.3) {
+        page_turn(-1);
+    }
+    else if (x > 0.7) {
+        page_turn(1);
+    }
+    else {
+        bars_show(app.classList.contains('is-bars-off'));
+    }
+}
+
+// What is not a button of its own: a link inside the book, a close cross, an Open a file button.
+function click_document(event)
+{
+    if (!(event.target instanceof Element)) {
+        return;
+    }
+    const link = event.target.closest('a[data-ref]');
+    if (link) {
+        event.preventDefault();
+        ref_follow(link.dataset.ref, link);
+    }
+    else if (event.target.closest('[data-close]')) {
+        panel_hide(true);
+    }
+    else if (event.target.closest('[data-pick]')) {
+        click_open_file();
+    }
+}
+
+/* ---------- other events ---------- */
+
+// While the whole view is changing, the page under the change cannot be pressed: the press falls
+// on the page's root instead. Such presses wait in line. Each cuts the change short and then lands
+// where it was aimed, in the order they were made.
+function pointerdown_document(event)
+{
+    if (event.target === root) {
+        press_points.push({x: event.clientX, y: event.clientY, frame_count: 0});
+        press_pump();
+        return;
+    }
+    press_outside(event.target);
+}
+
+function press_pump()
+{
+    if (!press_frame_id && (press_points.length > 0)) {
+        press_frame_id = requestAnimationFrame(press_land);
+    }
+}
+
+// Lands the first press in line once the page can be pressed again; waits a frame while it cannot.
+function press_land()
+{
+    const press_point = press_points[0];
+    press_frame_id = 0;
+    view_settle();
+    const target = document.elementFromPoint(press_point.x, press_point.y);
+    press_point.frame_count += 1;
+    if (target && (target !== root)) {
+        const control = target.closest('input, button, a');
+        press_points.shift();
+        if (control) {
+            control.focus({preventScroll: true});
+        }
+        press_outside(target);
+        target.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, clientX: press_point.x, clientY: press_point.y, view: window}));
+    }
+    else if (press_point.frame_count > 60) {
+        press_points.shift();
+    }
+    press_pump();
+}
+
+// A press outside an open panel closes it, and that press does not also turn the page.
+function press_outside(target)
+{
+    if (!open_panel || !(target instanceof Element)) {
+        return;
+    }
+    if (panel_by_name[open_panel].contains(target) || target.closest('.bar-button, .toast, .scrim')) {
+        return;
+    }
+    if ((open_panel === 'note') && target.closest('a[data-ref]')) {
+        return;
+    }
+    if ((open_panel === 'toc') && (stage.clientWidth >= 700)) {
+        return;
+    }
+    panel_hide(false);
+}
+
+function keydown_document(event)
+{
+    if (event.key === 'Escape') {
+        if (open_panel) {
+            panel_hide(true);
+        }
+        else {
+            bars_show(true);
+        }
+        return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey || !book) {
+        return;
+    }
+    const target = (event.target instanceof Element) ? event.target : null;
+    const is_typing = Boolean(target && target.closest('input, select, textarea'));
+    if ((open_panel === 'shelf') && keydown_shelf(event, is_typing)) {
+        event.preventDefault();
+        return;
+    }
+    if (is_typing) {
+        return;
+    }
+    if ((event.key === '+') || (event.key === '=')) {
+        setting_change('size', settings.size + 1);
+        event.preventDefault();
+        return;
+    }
+    if ((event.key === '-') || (event.key === '−') || (event.key === '_')) {
+        setting_change('size', settings.size - 1);
+        event.preventDefault();
+        return;
+    }
+    if (open_panel && (open_panel !== 'toc')) {
+        return;
+    }
+    const is_on_control = Boolean(target && target.closest('button, a'));
+    const step = key_step(event, is_on_control);
+    if (step) {
+        page_turn(step);
+        event.preventDefault();
+    }
+    else if (event.key === 'Home') {
+        place_jump({block: 0, offset: 0});
+        event.preventDefault();
+    }
+    else if (event.key === 'End') {
+        place_jump({block: blocks.length - 1, offset: 0});
+        event.preventDefault();
+    }
+}
+
+// In the shelf: arrows move the selection, Enter opens it, and typing goes to the library's search.
+function keydown_shelf(event, is_typing)
+{
+    const list = cards_of((shelf_tab === 'server') ? server_cards : cards);
+    const index = list.findIndex(v => v.dataset.uid === shelf_selected_uid);
+    const search = document.getElementById('api_search');
+    const step = shelf_key_step(event, list, is_typing);
+    const is_search_shown = (shelf_tab === 'server') && !document.getElementById('api_library').hidden;
+    const is_on_control = (event.target !== search) && (event.target instanceof Element) && Boolean(event.target.closest('button, a, input'));
+    if ((event.key === 'Enter') && (index >= 0) && !is_on_control) {
+        list[index].querySelector('.card-open').click();
+        return true;
+    }
+    if (step && (list.length > 0)) {
+        shelf_select(list[clamp(0, list.length - 1, Math.max(0, index) + step)].dataset.uid);
+        return true;
+    }
+    if (!is_typing && is_search_shown && (event.key.length === 1) && (event.key !== ' ')) {
+        search.focus();
+    }
+    return false;
+}
+
+// How many cards an arrow key moves the selection by: one along a row, a whole row up or down.
+function shelf_key_step(event, list, is_typing)
+{
+    const columns = Math.max(1, list.filter(v => v.offsetTop === list[0].offsetTop).length);
+    switch (event.key) {
+    case 'ArrowDown':
+        return columns;
+    case 'ArrowUp':
+        return -columns;
+    case 'ArrowRight':
+        return is_typing ? 0 : 1;
+    case 'ArrowLeft':
+        return is_typing ? 0 : -1;
+    default:
+        return 0;
+    }
+}
+
+function visibilitychange_document()
+{
+    if (document.hidden) {
+        place_save();
+        cloud_push_progress();
+        api_push_progress(true);
+    }
+}
+
+// Inside Claude a page may not call other sites; the browser reports that here, which lets the reader say so plainly.
+function securitypolicyviolation_document(event)
+{
+    if ((event.effectiveDirective || event.violatedDirective || '').includes('connect-src')) {
+        is_policy_blocked = true;
+    }
+}
+
+function pagehide_window()
+{
+    place_save();
+    cloud_push_progress();
+    api_push_progress(true);
+}
+
+function dragenter_window(event)
+{
+    if (!is_files_dragged(event)) {
+        return;
+    }
+    event.preventDefault();
+    drag_depth += 1;
+    if (drag_depth === 1) {
+        morph_play(document.getElementById('drop'), null, true);
+    }
+}
+
+function dragleave_window(event)
+{
+    if (!is_files_dragged(event)) {
+        return;
+    }
+    drag_depth = Math.max(0, drag_depth - 1);
+    if (drag_depth === 0) {
+        morph_play(document.getElementById('drop'), null, false);
+    }
+}
+
+// A dropped file goes down the same path as a picked one; dropped beside, it never opens in the tab.
+function drop_window(event)
+{
+    event.preventDefault();
+    if (!is_files_dragged(event)) {
+        return;
+    }
+    drag_depth = 0;
+    morph_play(document.getElementById('drop'), null, false);
+    const file = event.dataTransfer.files[0];
+    if (file) {
+        book_open_file(file);
+    }
+}
+
+function change_file(event)
+{
+    const file = event.target.files[0];
+    event.target.value = '';
+    if (file) {
+        book_open_file(file);
+    }
+}
+
+function input_size(event)
+{
+    setting_change('size', Number(event.target.value));
+}
+
+function input_line_height(event)
+{
+    setting_change('line_height', Number(event.target.value));
+}
+
+function input_seek()
+{
+    is_seeking = true;
+    seek.parentNode.classList.add('is-held');
+    place_go(place_from_fraction(seek.value/1000), false);
+}
+
+function change_seek()
+{
+    is_seeking = false;
+    seek.parentNode.classList.remove('is-held');
+}
+
+function input_api_search(event)
+{
+    const query = event.target.value.trim().slice(0, 200);
+    clearTimeout(search_timer);
+    search_timer = setTimeout(function () {
+        api_query = query;
+        refresh_catalogue(false);
+    }, 300);
+}
+
+async function submit_api_form(event)
+{
+    const button = document.getElementById('connect_button');
+    const token = document.getElementById('api_token');
+    event.preventDefault();
+    button.disabled = true;
+    api_say('Connecting…');
+    try {
+        await api_connect(document.getElementById('api_url').value, token.value);
+        token.value = '';
+        refresh_server();
+        await refresh_catalogue(false);
+        api_pull_progress(book);
+    }
+    catch (error) {
+        api_say(format_api_error(error));
+    }
+    finally {
+        button.disabled = false;
+    }
+}
+
+function scroll_stage()
+{
+    if (frozen_count || !book) {
+        return;
+    }
+    if (paging) {
+        if (scroll_run_by_scroller.has(stage) || ((stage.scrollLeft === paging.page*paging.step) && !stage.scrollTop)) {
+            return;
+        }
+        clearTimeout(snap_timer);
+        snap_timer = setTimeout(page_snap, 140);
+        return;
+    }
+    if (scroll_frame || (Math.abs(stage.scrollTop - last_scroll_top) < 1)) {
+        return;
+    }
+    scroll_frame = requestAnimationFrame(scroll_read);
+}
+
+// One page per gesture, however long a trackpad keeps coasting; Firefox counts in lines.
+function wheel_stage(event)
+{
+    if (!paging || event.ctrlKey) {
+        return;
+    }
+    event.preventDefault();
+    const delta = (Math.abs(event.deltaX) > Math.abs(event.deltaY)) ? event.deltaX : event.deltaY;
+    const pixels = (event.deltaMode === 1) ? delta*16 : delta;
+    const now = performance.now();
+    const is_fresh = now - wheel_time > 160;
+    wheel_time = now;
+    if (Math.abs(pixels) < 4) {
+        return;
+    }
+    if (is_fresh || (now - wheel_turn_time > 650)) {
+        wheel_turn_time = now;
+        page_turn((pixels > 0) ? 1 : -1);
+    }
+}
+
+function touchstart_stage(event)
+{
+    touch_point = (event.touches.length === 1) ? {x: event.touches[0].clientX, y: event.touches[0].clientY} : null;
+}
+
+function touchend_stage(event)
+{
+    if (!paging || !touch_point) {
+        return;
+    }
+    const dx = event.changedTouches[0].clientX - touch_point.x;
+    const dy = event.changedTouches[0].clientY - touch_point.y;
+    const selection = getSelection();
+    touch_point = null;
+    if ((Math.abs(dx) > 45) && (Math.abs(dx) > 1.5*Math.abs(dy)) && (!selection || selection.isCollapsed)) {
+        page_turn((dx < 0) ? 1 : -1);
+    }
+}
+
+function mousemove_stage(event)
+{
+    if ((event.clientY - stage.getBoundingClientRect().top < 36) && app.classList.contains('is-bars-off')) {
+        bars_show(true);
+    }
+}
+
+function resize_stage()
+{
+    const is_first = stage_width === 0;
+    if ((stage.clientWidth === stage_width) && (stage.clientHeight === stage_height)) {
+        return;
+    }
+    stage_width = stage.clientWidth;
+    stage_height = stage.clientHeight;
+    if (!is_first) {
+        refresh_layout_soon();
+    }
+}
+
+// A font arriving reshapes the text only if it is the face the book is set in.
+function loadingdone_fonts(event)
+{
+    const face = font_get(settings.font).family.split(',')[0].replace(/"/g, '');
+    const faces = event.fontfaces || [];
+    if (book && ((faces.length === 0) || faces.some(v => v.family.replace(/["']/g, '') === face))) {
+        refresh_layout_soon();
+    }
+    refresh_marks(false);
+}
+
+/* ---------- settings ---------- */
+
+// Takes what is valid from saved settings, those of earlier versions of the page included.
+function settings_adopt(candidate)
+{
+    if (!candidate || (typeof candidate !== 'object')) {
+        return;
+    }
+    const margins = margins_value_from_saved(candidate.margins);
+    const line_height = Number(candidate.line_height || candidate.lh);
+    if (MODES.some(v => v.value === candidate.mode)) {
+        settings.mode = candidate.mode;
+    }
+    if (FONTS.some(v => v.value === candidate.font)) {
+        settings.font = candidate.font;
+    }
+    if (Number.isFinite(Number(candidate.size))) {
+        settings.size = clamp(SIZE_MIN, SIZE_MAX, Math.round(Number(candidate.size)));
+    }
+    if (Number.isFinite(line_height) && (line_height > 0)) {
+        settings.line_height = clamp(1.2, 2, Math.round(line_height*20)/20);
+    }
+    if (margins) {
+        settings.margins = margins;
+    }
+    if (ALIGNS.some(v => v.value === candidate.align)) {
+        settings.align = candidate.align;
+    }
+}
+
+function margins_value_from_saved(saved)
+{
+    switch (saved) {
+    case 'n':
+    case 'narrow':
+        return 'narrow';
+    case 'm':
+    case 'medium':
+        return 'medium';
+    case 'w':
+    case 'wide':
+        return 'wide';
+    default:
+        return null;
+    }
+}
+
+function settings_apply()
+{
+    const font = font_get(settings.font);
+    font_load(font);
+    root.style.setProperty('--font-read', font.family);
+    root.style.setProperty('--size', `${settings.size}px`);
+    root.style.setProperty('--line-height', String(settings.line_height));
+    root.style.setProperty('--measure', `${margins_get(settings.margins).measure}em`);
+    root.style.setProperty('--align', settings.align);
+    refresh_settings_controls();
+}
+
+// A change made by a click reflows the text in one move; a slider being dragged just follows the hand.
+// The setting itself changes at once, so presses that come faster than the screen are all counted.
+function setting_change(name, value)
+{
+    const next = setting_value(name, value);
+    if (settings[name] === next) {
+        return;
+    }
+    const is_dragged = (document.activeElement instanceof HTMLInputElement) && (document.activeElement.type === 'range');
+    settings[name] = next;
+    storage_put('fb2r:settings', settings);
+    if (is_dragged || (layout_cost > 120)) {
+        setting_follow();
+        return;
+    }
+    view_change('fade', setting_show);
+}
+
+function setting_value(name, value)
+{
+    switch (name) {
+    case 'size':
+        return clamp(SIZE_MIN, SIZE_MAX, Math.round(Number(value)));
+    case 'line_height':
+        return clamp(1.2, 2, Math.round(Number(value)*20)/20);
+    default:
+        return value;
+    }
+}
+
+function setting_show()
+{
+    settings_apply();
+    refresh_layout();
+}
+
+function setting_follow()
+{
+    settings_apply();
+    if ((layout_cost < 40) && !layout_timer) {
+        refresh_layout();
+    }
+    else {
+        refresh_layout_soon();
+    }
+}
+
+function font_get(value)
+{
+    return FONTS.find(v => v.value === value) || FONTS[0];
+}
+
+function margins_get(value)
+{
+    return MARGINS.find(v => v.value === value) || MARGINS[1];
+}
+
+function font_load(font)
+{
+    if (!font.google || fonts_loaded.has(font.value)) {
+        return;
+    }
+    fonts_loaded.add(font.value);
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = `https://fonts.googleapis.com/css2?family=${font.google}&display=swap`;
+    document.head.append(link);
+}
+
+function theme_write(value)
+{
+    root.dataset.theme = value;
+    try {
+        localStorage.setItem('fb2r:theme', value);
+    }
+    catch (error) {
+        console.warn(error);
+    }
+    refresh_theme_labels();
+}
+
+/* ---------- storage: localStorage with a copy in memory, IndexedDB for the books ---------- */
+
+function storage_get(key, fallback)
+{
+    try {
+        const text = localStorage.getItem(key);
+        if (text !== null) {
+            return JSON.parse(text);
+        }
+    }
+    catch {
+        // storage can be blocked: the copy in memory serves
+    }
+    return memory.has(key) ? memory.get(key) : fallback;
+}
+
+function storage_put(key, value)
+{
+    memory.set(key, value);
+    try {
+        localStorage.setItem(key, JSON.stringify(value));
+    }
+    catch {
+        // storage can be blocked: the copy in memory serves
+    }
+}
+
+function storage_delete(key)
+{
+    memory.delete(key);
+    try {
+        localStorage.removeItem(key);
+    }
+    catch {
+        // storage can be blocked: the copy in memory serves
+    }
+}
+
+function place_key(uid)
+{
+    return `fb2r:pos:${uid}`;
+}
+
+// Opens the shelf's database; version 2 keeps book records under uid, and takes over those version 1 kept under key.
+function shelf_db_open()
+{
+    if (shelf_db) {
+        return shelf_db;
+    }
+    shelf_db = new Promise(function (resolve, reject) {
+        const timer = setTimeout(() => reject(new Error('The shelf did not open in time')), 4000);
+        const request = indexedDB.open('fb2-reader', 2);
+        request.addEventListener('upgradeneeded', function () {
+            const db = request.result;
+            if (!db.objectStoreNames.contains('files')) {
+                db.createObjectStore('files');
+            }
+            if (db.objectStoreNames.contains('books')) {
+                return;
+            }
+            const books = db.createObjectStore('books', {keyPath: 'uid'});
+            if (!db.objectStoreNames.contains('meta')) {
+                return;
+            }
+            const metas = request.transaction.objectStore('meta').getAll();
+            metas.addEventListener('success', function () {
+                for (const meta of metas.result) {
+                    books.put(book_record_from_meta(meta));
+                }
+                db.deleteObjectStore('meta');
+            });
+        });
+        request.addEventListener('success', function () {
+            clearTimeout(timer);
+            resolve(request.result);
+        });
+        request.addEventListener('error', function () {
+            clearTimeout(timer);
+            reject(request.error);
+        });
+    });
+    return shelf_db;
+}
+
+function book_record_from_meta(meta)
+{
+    const remote = meta.remote || {};
+    return {
+        uid: meta.key,
+        remote_uid: remote.id || null,
+        title: meta.title || '',
+        author: meta.author || '',
+        name: meta.name || '',
+        size: meta.size || 0,
+        remote_url: remote.url || null,
+        cover: null,
+        remote_updated_at: remote.updatedAt || null,
+        added_at: meta.addedAt || Date.now(),
+        opened_at: meta.openedAt || Date.now(),
+        trashed_at: null,
+    };
+}
+
+// Runs work(transaction, keep) in one transaction and resolves with what work kept.
+async function shelf_run(store_names, mode, work)
+{
+    const db = await shelf_db_open();
+    return new Promise(function (resolve, reject) {
+        let kept;
+
+        const transaction = db.transaction(store_names, mode);
+        transaction.addEventListener('complete', () => resolve(kept));
+        transaction.addEventListener('error', () => reject(transaction.error));
+        transaction.addEventListener('abort', () => reject(transaction.error));
+        work(transaction, keep);
+        function keep(value) {
+            kept = value;
+        }
+    });
+}
+
+function shelf_put_book(record, bytes)
+{
+    return shelf_run(['books', 'files'], 'readwrite', function (transaction) {
+        transaction.objectStore('books').put(record);
+        if (bytes) {
+            transaction.objectStore('files').put(bytes, record.uid);
+        }
+    });
+}
+
+function shelf_get_book(uid)
+{
+    return shelf_run(['books'], 'readonly', function (transaction, keep) {
+        const request = transaction.objectStore('books').get(uid);
+        request.addEventListener('success', () => keep(request.result || null));
+    });
+}
+
+function shelf_get_file(uid)
+{
+    return shelf_run(['files'], 'readonly', function (transaction, keep) {
+        const request = transaction.objectStore('files').get(uid);
+        request.addEventListener('success', () => keep(request.result || null));
+    });
+}
+
+function shelf_get_books()
+{
+    return shelf_run(['books'], 'readonly', function (transaction, keep) {
+        const request = transaction.objectStore('books').getAll();
+        request.addEventListener('success', () => keep(request.result || []));
+    });
+}
+
+function shelf_delete_book(uid)
+{
+    return shelf_run(['books', 'files'], 'readwrite', function (transaction) {
+        transaction.objectStore('books').delete(uid);
+        transaction.objectStore('files').delete(uid);
+    });
+}
+
+// What was trashed and not taken back is erased for good, here and wherever its place was kept.
+async function shelf_purge()
+{
+    try {
+        const records = await shelf_get_books();
+        for (const record of records) {
+            if (record.trashed_at && (Date.now() - record.trashed_at > UNDO_MS)) {
+                await book_purge(record);
+            }
+        }
+    }
+    catch {
+        // no shelf in this browser: nothing to purge
+    }
+}
+
+/* ---------- layout: one flow of text, shown as a scroll or cut into pages by CSS columns ---------- */
+
+// Sets the flow up for the chosen mode and counts the pages. Does not move the text. In pages,
+// `target` is what the reader has at the top of the page: the pages are cut so that it is at the
+// top of a page again.
+function layout_apply(target)
+{
+    const is_paged = settings.mode === 'paged';
+    app.classList.toggle('is-paged', is_paged);
+    page_room_clear();
+    if (!is_paged) {
+        paging = null;
+        flow.removeAttribute('style');
+        stage.scrollLeft = 0;
+        app.classList.remove('is-roomy');
+        return;
+    }
+    stage.scrollTop = 0;
+    const margins = margins_get(settings.margins);
+    const width = stage.clientWidth;
+    const height = Math.max(160, stage.clientHeight - PAGE_TOP - PAGE_BOTTOM);
+    const margin_min = Math.max(16, Math.round(width*margins.side));
+    const column_max = Math.round(margins.measure*settings.size);
+    const columns = ((width >= 48*settings.size + 4*margin_min) && (width > stage.clientHeight*1.15)) ? 2 : 1;
+    // one screen; every page turn moves the text by exactly this
+    const step = (columns === 2) ? width - width % 2 : width;
+    const margin = Math.max(margin_min, Math.ceil((step/columns - column_max)/2));
+    // the gap hides the neighbouring page behind the side margins
+    const gap = 2*margin;
+    const column_width = (step - 2*margin - (columns - 1)*gap)/columns;
+    flow.style.cssText = `width:${step - 2*margin}px;height:${height}px;margin:${PAGE_TOP}px 0 0 ${margin}px;column-count:${columns};column-gap:${gap}px;--page-height:${height}px`;
+    paging = {step, columns, column_width, gap, margin, height, page: 0, page_count: 1, column_count: 1};
+    if (blocks.length > 0) {
+        page_room_give(place_clamp(target));
+    }
+    const end_left = document.getElementById('flow_end').getBoundingClientRect().left;
+    paging.column_count = Math.max(0, Math.round((end_left - flow.getBoundingClientRect().left)/(column_width + gap))) + 1;
+    paging.page_count = Math.ceil(paging.column_count/columns);
+    // lets the last page scroll fully into place
+    pad.style.left = `${paging.page_count*step + (width - step) - 1}px`;
+    app.classList.toggle('is-roomy', margin >= 52);
+}
+
+// Pages are cut from the start of a chapter, so after the text is laid out anew the line the reader
+// had at the top of the page falls anywhere on a page. Room put before its paragraph moves it back
+// to the top. A line that is already near the top is left alone. A line near the start of its
+// paragraph brings the whole paragraph to the top, which leaves the page before simply ending
+// early; a line deep in a long paragraph is itself brought to the top. The room is the one
+// irregularity in the pages, and it falls on the page before the reader's.
+function page_room_give(target)
+{
+    const near = paging.height/5;
+    const span = paging.height*paging.columns;
+    const block_start = {block: target.block, offset: 0};
+    const depth = page_position_of(target) - page_position_of(block_start);
+    const aim = (depth <= near) ? block_start : target;
+    const position = page_position_of(aim) % span;
+    if ((page_position_of(target) % span <= near) || (position < 1)) {
+        return;
+    }
+    room = el_make('div', 'page-room');
+    room.setAttribute('aria-hidden', 'true');
+    room.style.height = `${Math.ceil(span - position)}px`;
+    room_carrier_of(blocks[target.block]).before(room);
+    // a piece that cannot be broken may hold the line just short of the next page: it is pushed over
+    const short = span - page_position_of(aim) % span;
+    if (short < paging.height/3) {
+        room.style.height = `${Math.ceil(span - position + short)}px`;
+    }
+}
+
+function page_room_clear()
+{
+    if (room) {
+        room.remove();
+        room = null;
+    }
+}
+
+// What the room goes before: the block, or the piece around it that is never broken between pages.
+function room_carrier_of(block)
+{
+    let out = block;
+
+    for (let el = block.parentNode; el !== flow; el = el.parentNode) {
+        if (getComputedStyle(el).breakInside === 'avoid') {
+            out = el;
+        }
+    }
+    return out;
+}
+
+function column_of(rect, origin)
+{
+    return Math.max(0, Math.floor((rect.left - origin.left + 1)/(paging.column_width + paging.gap)));
+}
+
+// How far down the run of pages a place is: the columns before it, and how far down its own it is.
+// A block that opens its column counts from the very top, whatever margin it keeps above itself.
+function page_position_of(target)
+{
+    const origin = flow.getBoundingClientRect();
+    const rect = place_rect(target);
+    const column = column_of(rect, origin);
+    const is_block_start = target.offset === 0;
+    const is_leading = is_block_start && ((target.block === 0) || (column_of(rect_last(blocks[target.block - 1]), origin) < column));
+    return column*paging.height + (is_leading ? 0 : clamp(0, paging.height, rect.top - origin.top));
+}
+
+function rect_first(el)
+{
+    const rects = el.getClientRects();
+    return (rects.length > 0) ? rects[0] : el.getBoundingClientRect();
+}
+
+function rect_last(el)
+{
+    const rects = el.getClientRects();
+    return (rects.length > 0) ? rects[rects.length - 1] : el.getBoundingClientRect();
+}
+
+function text_nodes_of(el)
+{
+    let offset = 0;
+
+    const out = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+        out.push({node: walker.currentNode, offset});
+        offset += walker.currentNode.nodeValue.length;
+    }
+    return out;
+}
+
+function text_length_of(text_nodes)
+{
+    if (text_nodes.length === 0) {
+        return 0;
+    }
+    const last = text_nodes[text_nodes.length - 1];
+    return last.offset + last.node.nodeValue.length;
+}
+
+// The box of the character at `offset` of a block's text; steps past characters that draw nothing.
+function char_rect(text_nodes, offset)
+{
+    let index = 0;
+    let at = offset;
+
+    const range = document.createRange();
+    while ((index + 1 < text_nodes.length) && (text_nodes[index + 1].offset <= at)) {
+        index += 1;
+    }
+    for (let tries = 0; (tries < 16) && (index < text_nodes.length); ++tries) {
+        const node = text_nodes[index].node;
+        const local = at - text_nodes[index].offset;
+        if (local >= node.nodeValue.length) {
+            index += 1;
+            continue;
+        }
+        range.setStart(node, local);
+        range.setEnd(node, local + 1);
+        for (const rect of range.getClientRects()) {
+            if ((rect.width > 0) || (rect.height > 0)) {
+                return rect;
+            }
+        }
+        at += 1;
+    }
+    return null;
+}
+
+// Where reading begins on the screen: the left edge of the page, or the line under the top bar.
+function reading_edge()
+{
+    if (paging) {
+        return flow.getBoundingClientRect().left + paging.page*paging.step;
+    }
+    return stage.getBoundingClientRect().top + TOP_EDGE;
+}
+
+function is_passed(rect, edge)
+{
+    return paging ? rect.right <= edge + 0.5 : rect.bottom <= edge + 0.5;
+}
+
+function is_begun_before(rect, edge)
+{
+    return paging ? rect.left < edge - 0.5 : rect.top < edge - 0.5;
+}
+
+// The first character the reader can see: the top line of a scroll, the first line of a page.
+function place_find()
+{
+    if (blocks.length === 0) {
+        return {block: 0, offset: 0};
+    }
+    let low = 0;
+    let high = blocks.length - 1;
+
+    const edge = reading_edge();
+    while (low < high) {
+        const middle = (low + high) >> 1;
+        if (is_passed(rect_last(blocks[middle]), edge)) {
+            low = middle + 1;
+        }
+        else {
+            high = middle;
+        }
+    }
+    return {block: low, offset: block_offset_find(blocks[low], edge)};
+}
+
+function block_offset_find(block, edge)
+{
+    if (!is_begun_before(rect_first(block), edge)) {
+        return 0;
+    }
+    let low = 0;
+
+    const text_nodes = text_nodes_of(block);
+    let high = Math.max(0, text_length_of(text_nodes) - 1);
+    while (low < high) {
+        const middle = (low + high) >> 1;
+        const rect = char_rect(text_nodes, middle);
+        if (!rect || is_passed(rect, edge)) {
+            low = middle + 1;
+        }
+        else {
+            high = middle;
+        }
+    }
+    return low;
+}
+
+function place_clamp(target)
+{
+    return {block: clamp(0, Math.max(0, blocks.length - 1), Math.trunc(target.block) || 0), offset: Math.max(0, Math.trunc(target.offset) || 0)};
+}
+
+function place_rect(target)
+{
+    const block = blocks[target.block];
+    if (target.offset > 0) {
+        const text_nodes = text_nodes_of(block);
+        const rect = char_rect(text_nodes, Math.min(target.offset, Math.max(0, text_length_of(text_nodes) - 1)));
+        if (rect) {
+            return rect;
+        }
+    }
+    return rect_first(block);
+}
+
+function page_of(target)
+{
+    return Math.floor(column_of(place_rect(target), flow.getBoundingClientRect())/paging.columns);
+}
+
+// How far the scroll has to move for `target` to stand on the reading line.
+function scroll_delta_of(target)
+{
+    if ((target.block === 0) && (target.offset === 0)) {
+        return -stage.scrollTop;
+    }
+    return place_rect(target).top - (stage.getBoundingClientRect().top + TOP_EDGE);
+}
+
+// Shows the page; animated, the text slides there from where it stands at that moment.
+function page_set(page, is_animated)
+{
+    paging.page = clamp(0, paging.page_count - 1, page);
+    if (is_animated) {
+        scroll_play(stage, 'scrollLeft', paging.page*paging.step);
+        return;
+    }
+    scroll_stop(stage);
+    stage.scrollLeft = paging.page*paging.step;
+}
+
+// Scrolls by `delta` as one movement. A press that comes mid-way adds to where the scroll was headed.
+function stage_scroll_by(delta)
+{
+    const run = scroll_run_by_scroller.get(stage);
+    const base = run ? run.goal : stage.scrollTop;
+    scroll_play(stage, 'scrollTop', clamp(0, stage.scrollHeight - stage.clientHeight, base + delta));
+}
+
+// Takes a scroller to `goal` in the shared time along the shared curve, starting from where its
+// scroll is at that moment. The book's text is moved only this way, never by a transform: a book
+// is far too large a surface to move as one layer.
+function scroll_play(scroller, property, goal)
+{
+    const from = scroller[property];
+    const time0 = performance.now();
+    const run = {frame_id: 0, goal};
+    scroll_stop(scroller);
+    if (reduce_motion.matches || document.hidden || (from === goal)) {
+        scroller[property] = goal;
+        return;
+    }
+    scroll_run_by_scroller.set(scroller, run);
+    run.frame_id = requestAnimationFrame(step);
+    function step(now) {
+        const progress = clamp(0, 1, (now - time0)/DURATION);
+        if (progress < 1) {
+            scroller[property] = from + (goal - from)*ease(progress);
+            run.frame_id = requestAnimationFrame(step);
+            return;
+        }
+        scroll_run_by_scroller.delete(scroller);
+        scroller[property] = goal;
+    }
+}
+
+function scroll_stop(scroller)
+{
+    const run = scroll_run_by_scroller.get(scroller);
+    if (run) {
+        cancelAnimationFrame(run.frame_id);
+        scroll_run_by_scroller.delete(scroller);
+    }
+}
+
+// The shared curve, for movements the script steps itself: how far along at `progress` of the time.
+function ease(progress)
+{
+    let t = progress;
+
+    // Newton's method finds the curve's parameter at which its x is `progress`
+    for (let i = 0; i < 6; ++i) {
+        const x = 3*(1 - t)*(1 - t)*t*EASE[0] + 3*(1 - t)*t*t*EASE[2] + t*t*t;
+        const slope = 3*(1 - t)*(1 - t)*EASE[0] + 6*(1 - t)*t*(EASE[2] - EASE[0]) + 3*t*t*(1 - EASE[2]);
+        t -= (x - progress)/slope;
+    }
+    return 3*(1 - t)*(1 - t)*t*EASE[1] + 3*(1 - t)*t*t*EASE[3] + t*t*t;
+}
+
+function place_go(target, is_animated)
+{
+    if (blocks.length === 0) {
+        return;
+    }
+    const there = place_clamp(target);
+    if (paging) {
+        page_set(page_of(there), is_animated);
+    }
+    else {
+        scroll_stop(stage);
+        stage.scrollTop += scroll_delta_of(there);
+    }
+    last_scroll_top = stage.scrollTop;
+    place = there;
+    // in pages, what the reader sees starts at the top of the page, not at the place gone to
+    anchor = paging ? place_find() : there;
+    place_moved();
+}
+
+// A far jump is one slide: the old view leaves the way the book goes and the new one arrives,
+// with nothing passing between them. A near one just moves there.
+function place_jump(target)
+{
+    if (blocks.length === 0) {
+        return;
+    }
+    const there = place_clamp(target);
+    if (paging) {
+        const page = page_of(there);
+        if (Math.abs(page - paging.page) <= 1) {
+            place_go(there, true);
+            return;
+        }
+        view_change((page > paging.page) ? 'up' : 'down', () => place_go(there, false));
+        return;
+    }
+    const delta = scroll_delta_of(there);
+    if (Math.abs(delta) <= stage.clientHeight) {
+        scroll_play(stage, 'scrollTop', clamp(0, stage.scrollHeight - stage.clientHeight, stage.scrollTop + delta));
+        place = there;
+        anchor = there;
+        place_moved();
+        return;
+    }
+    view_change((delta > 0) ? 'up' : 'down', () => place_go(there, false));
+}
+
+function page_turn(step)
+{
+    if (!book) {
+        return;
+    }
+    if (!paging) {
+        stage_scroll_by(step*scroll_step());
+        return;
+    }
+    const page = paging.page + step;
+    if ((page < 0) || (page >= paging.page_count)) {
+        return;
+    }
+    page_set(page, true);
+    place = place_find();
+    anchor = place;
+    place_moved();
+}
+
+// The browser moved the text itself (find on page, dragging a selection): settle on the page it landed on.
+function page_snap()
+{
+    if (!paging || frozen_count || scroll_run_by_scroller.has(stage)) {
+        return;
+    }
+    stage.scrollTop = 0;
+    const page = clamp(0, paging.page_count - 1, Math.round(stage.scrollLeft/paging.step));
+    if ((page === paging.page) && (stage.scrollLeft === page*paging.step)) {
+        return;
+    }
+    page_set(page, false);
+    place = place_find();
+    anchor = place;
+    place_moved();
+}
+
+function scroll_read()
+{
+    scroll_frame = 0;
+    if (frozen_count || paging || !book) {
+        return;
+    }
+    const delta = stage.scrollTop - last_scroll_top;
+    last_scroll_top = stage.scrollTop;
+    if ((stage.scrollTop < 60) || (delta < -4)) {
+        bars_show(true);
+    }
+    else if (delta > 4) {
+        bars_show(false);
+    }
+    place = place_find();
+    anchor = place;
+    place_moved();
+}
+
+function key_step(event, is_on_control)
+{
+    switch (event.key) {
+    case 'ArrowRight':
+    case 'PageDown':
+        return 1;
+    case 'ArrowLeft':
+    case 'PageUp':
+        return -1;
+    case 'ArrowDown':
+        return paging ? 1 : 0;
+    case 'ArrowUp':
+        return paging ? -1 : 0;
+    case ' ':
+        if (is_on_control) {
+            return 0;
+        }
+        return event.shiftKey ? -1 : 1;
+    default:
+        return 0;
+    }
+}
+
+// From the moment something reflows the text until it is laid out again around the same character,
+// scrolling is the page's own and is not read as the reader's.
+function freeze()
+{
+    frozen_count += 1;
+}
+
+function thaw()
+{
+    requestAnimationFrame(function () {
+        frozen_count = Math.max(0, frozen_count - 1);
+        if (!frozen_count && !paging && book && (Math.abs(stage.scrollTop - last_scroll_top) > 1)) {
+            scroll_read();
+        }
+    });
+}
+
+/* ---------- the place in the book ---------- */
+
+function place_fraction(target)
+{
+    if (blocks.length === 0) {
+        return 0;
+    }
+    return clamp(0, 1, (block_starts[target.block] + Math.min(target.offset, block_lengths[target.block] || 0))/chars_total);
+}
+
+function place_from_fraction(fraction)
+{
+    let low = 0;
+    let high = Math.max(0, blocks.length - 1);
+
+    const chars = clamp(0, 1, fraction)*chars_total;
+    while (low < high) {
+        const middle = (low + high + 1) >> 1;
+        if (block_starts[middle] <= chars) {
+            low = middle;
+        }
+        else {
+            high = middle - 1;
+        }
+    }
+    return {block: low, offset: Math.round(clamp(0, block_lengths[low] || 0, chars - (block_starts[low] || 0)))};
+}
+
+function place_record()
+{
+    return {block: place.block, offset: place.offset, block_count: blocks.length, fraction: Number(place_fraction(place).toFixed(5)), updated_at: Date.now()};
+}
+
+// A saved place in the shape of today, whichever version of the page or whichever store wrote it.
+function place_record_from_saved(saved)
+{
+    if (!saved || (typeof saved !== 'object')) {
+        return null;
+    }
+    if (Number.isFinite(saved.updated_at)) {
+        return {block: saved.block, offset: saved.offset || 0, block_count: saved.block_count, fraction: saved.fraction, updated_at: saved.updated_at};
+    }
+    if (Number.isFinite(saved.t)) {
+        return {block: saved.b, offset: saved.o || 0, block_count: saved.n, fraction: saved.p, updated_at: saved.t};
+    }
+    return null;
+}
+
+// The place a record names in this copy of the book; by the share of text read when the copies differ.
+function place_from_record(record)
+{
+    if (!record) {
+        return {block: 0, offset: 0};
+    }
+    if ((record.block_count === blocks.length) && Number.isFinite(record.block)) {
+        return {block: record.block, offset: record.offset || 0};
+    }
+    if (Number.isFinite(record.fraction)) {
+        return place_from_fraction(record.fraction);
+    }
+    return {block: 0, offset: 0};
+}
+
+function place_moved()
+{
+    refresh_progress();
+    clearTimeout(save_timer);
+    save_timer = setTimeout(place_save, 300);
+}
+
+function place_save()
+{
+    clearTimeout(save_timer);
+    if (!book) {
+        return;
+    }
+    const saved = place_record_from_saved(storage_get(place_key(book.uid), null));
+    if (saved && (saved.block === place.block) && (saved.offset === place.offset) && (saved.block_count === blocks.length)) {
+        return;
+    }
+    storage_put(place_key(book.uid), place_record());
+    storage_put('fb2r:last', book.uid);
+    cloud_mark_progress();
+    api_mark_progress();
+}
+
+// A place saved elsewhere, newer than the one here: gone to at once on a fresh copy, offered otherwise.
+function place_offer(uid, record)
+{
+    if (!book || (book.uid !== uid) || !record || !Number.isFinite(record.updated_at)) {
+        return;
+    }
+    const local = place_record_from_saved(storage_get(place_key(uid), null));
+    if (local && (local.updated_at >= record.updated_at - 5000)) {
+        return;
+    }
+    const there = place_from_record(record);
+    if ((there.block === place.block) && (Math.abs(there.offset - place.offset) < 200)) {
+        return;
+    }
+    if (!local && (place.block === 0) && (place.offset === 0)) {
+        place_jump(there);
+        toast_show('Picked up where you stopped on another device.', 5000, null);
+        return;
+    }
+    const message = Number.isFinite(record.fraction) ? `On another device you stopped at ${format_percent_round(record.fraction)}.` : 'On another device you stopped further on.';
+    toast_show(message, 14000, {label: 'Go there', run: () => place_jump(there)});
+}
+
+/* ---------- mounting a book ---------- */
+
+// Finds the paragraphs, counts their characters, lists the chapters and the ids links point at.
+function flow_index()
+{
+    let chars = 0;
+
+    blocks = [];
+    block_starts = [];
+    block_lengths = [];
+    toc_items = [];
+    element_by_fb_id = new Map();
+    for (const el of flow.querySelectorAll('p, h1, h2, h3, h4, h5, h6, figure, table')) {
+        if ((el.tagName !== 'TABLE') && el.closest('table')) {
+            continue;
+        }
+        el.dataset.block = blocks.length;
+        if (el.dataset.toc) {
+            toc_items.push({title: title_text(el), depth: Number(el.dataset.toc), block: blocks.length});
+        }
+        blocks.push(el);
+        block_starts.push(chars);
+        block_lengths.push(el.textContent.length);
+        chars += el.textContent.length + 1;
+    }
+    chars_total = Math.max(1, chars);
+    const depth_min = Math.min(6, ...toc_items.map(v => v.depth));
+    for (const toc_item of toc_items) {
+        toc_item.depth = toc_item.depth - depth_min + 1;
+    }
+    if ((toc_items.length === 0) || (toc_items[0].block > 0)) {
+        toc_items.unshift({title: 'Beginning', depth: 1, block: 0});
+    }
+    for (const el of flow.querySelectorAll('[data-fb-id]')) {
+        if (!element_by_fb_id.has(el.dataset.fbId)) {
+            element_by_fb_id.set(el.dataset.fbId, el);
+        }
+    }
+}
+
+function title_text(el)
+{
+    let text = '';
+
+    for (const line of el.querySelectorAll('.tl')) {
+        const words = line.textContent.replace(/\s+/g, ' ').trim();
+        if (words && text) {
+            text = /[.!?:…,;—–-]$/.test(text) ? `${text} ${words}` : `${text}. ${words}`;
+        }
+        else if (words) {
+            text = words;
+        }
+    }
+    return text || el.textContent.replace(/\s+/g, ' ').trim() || 'Untitled';
+}
+
+// Fades the old text out, puts the new one in at the saved place, and fades it in.
+async function book_mount(content, info)
+{
+    mount_seq += 1;
+    const seq = mount_seq;
+    place_save();
+    freeze();
+    try {
+        const old = book;
+        book = null;
+        await flow_hide();
+        if (seq !== mount_seq) {
+            return;
+        }
+        scroll_stop(stage);
+        const end = el_make('div', '');
+        end.id = 'flow_end';
+        end.setAttribute('aria-hidden', 'true');
+        flow.replaceChildren(content, end);
+        if (old) {
+            for (const url of old.urls) {
+                URL.revokeObjectURL(url);
+            }
+        }
+        flow.lang = /^[a-z]{2,3}(-[a-z0-9]+)*$/i.test(info.lang || '') ? info.lang : lang_guess();
+        // pictures change the height of the text: given a moment, the saved place is exact on first paint
+        const pictures_late = await pictures_wait(1200);
+        if (seq !== mount_seq) {
+            return;
+        }
+        book = info;
+        flow_index();
+        toc_index = -1;
+        place = place_from_record(place_record_from_saved(storage_get(place_key(info.uid), null)));
+        stage.scrollTop = 0;
+        stage.scrollLeft = 0;
+        layout_apply(place);
+        place_go(place, false);
+        document.getElementById('book_title').textContent = info.title;
+        document.getElementById('book_title').title = info.title;
+        toc_fill();
+        refresh_seek_ticks();
+        bars_show(true);
+        storage_put('fb2r:last', info.uid);
+        root.classList.remove('is-pending');
+        if (pictures_late.length > 0) {
+            Promise.all(pictures_late).then(() => mount_settle(seq));
+        }
+        refresh_shelf();
+        cloud_pull_progress(info.uid, false);
+        api_pull_progress(info);
+    }
+    finally {
+        thaw();
+    }
+}
+
+function mount_settle(seq)
+{
+    if (seq === mount_seq) {
+        refresh_layout_soon();
+    }
+}
+
+// Resolves once the text has faded out; at once when it is already unseen.
+function flow_hide()
+{
+    if (root.classList.contains('is-pending') || reduce_motion.matches) {
+        root.classList.add('is-pending');
+        return Promise.resolve();
+    }
+    root.classList.add('is-pending');
+    return new Promise(v => setTimeout(v, DURATION));
+}
+
+function book_mount_guide()
+{
+    const content = document.createDocumentFragment();
+    for (const node of guide_nodes) {
+        content.append(node.cloneNode(true));
+    }
+    return book_mount(content, {uid: GUIDE_UID, remote_uid: null, title: 'FB2 Reader', lang: 'en', remote_url: null, urls: [], is_guide: true});
+}
+
+// For a book that names no language: hyphenation needs one, so Cyrillic text is told from Latin by a sample.
+function lang_guess()
+{
+    const sample = Array.from(flow.querySelectorAll('p')).slice(0, 40).map(v => v.textContent).join(' ').slice(0, 4000);
+    const cyrillic = sample.match(/[\u0400-\u04FF]/g) || [];
+    return (cyrillic.length > sample.length*0.2) ? 'ru' : 'en';
+}
+
+// Resolves when every picture has loaded or the time is up, with promises for the ones still loading.
+async function pictures_wait(ms)
+{
+    const pending = Array.from(flow.querySelectorAll('img')).filter(v => !v.complete);
+    if (pending.length === 0) {
+        return [];
+    }
+    const loads = pending.map(picture_load);
+    await Promise.race([Promise.all(loads), new Promise(v => setTimeout(v, ms))]);
+    return loads.filter((v, i) => !pending[i].complete);
+}
+
+function picture_load(img)
+{
+    return new Promise(function (resolve) {
+        img.addEventListener('load', resolve, {once: true});
+        img.addEventListener('error', resolve, {once: true});
+    });
+}
+
+// Lays the text out again around what the reader has at the top of the view: the same line is
+// there after the font, the size or the window changes.
+function refresh_layout()
+{
+    if (!book) {
+        return;
+    }
+    const time0 = performance.now();
+    const kept = anchor;
+    scroll_stop(stage);
+    layout_apply(kept);
+    place_go(kept, false);
+    // the same place holds through every change that follows, so the view does not creep
+    anchor = kept;
+    if (open_panel === 'toc') {
+        refresh_toc_numbers();
+    }
+    refresh_marks(false);
+    layout_cost = performance.now() - time0;
+}
+
+function refresh_layout_soon()
+{
+    if (layout_timer) {
+        clearTimeout(layout_timer);
+    }
+    else {
+        freeze();
+    }
+    layout_timer = setTimeout(function () {
+        layout_timer = 0;
+        refresh_layout();
+        thaw();
+    }, 60);
+}
+
+/* ---------- reading an FB2 file ---------- */
+
+function latin1_from_bytes(bytes)
+{
+    let out = '';
+
+    for (const byte of bytes) {
+        out += String.fromCharCode(byte);
+    }
+    return out;
+}
+
+// .fb2.zip and .fbz: the first .fb2 entry of the archive; any other bytes are returned as they are.
+async function fb2_bytes_from_file_bytes(bytes)
+{
+    if ((bytes[0] !== 0x50) || (bytes[1] !== 0x4b)) {
+        return bytes;
+    }
+    const entry = zip_entry_find(bytes);
+    if (!entry) {
+        throw new Error('zip');
+    }
+    const data = bytes.subarray(entry.begin, entry.begin + entry.size);
+    if (entry.method === 0) {
+        return data;
+    }
+    if ((entry.method !== 8) || (typeof DecompressionStream === 'undefined')) {
+        throw new Error('zip-method');
+    }
+    const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+function zip_entry_find(bytes)
+{
+    let directory = bytes.length - 22;
+    let picked = null;
+
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const directory_min = Math.max(0, bytes.length - 22 - 65535);
+    while ((directory >= directory_min) && (view.getUint32(directory, true) !== 0x06054b50)) {
+        directory -= 1;
+    }
+    if (directory < directory_min) {
+        return null;
+    }
+    let at = view.getUint32(directory + 16, true);
+    for (let i = 0, end = view.getUint16(directory + 10, true); (i < end) && (at + 46 <= bytes.length); ++i) {
+        if (view.getUint32(at, true) !== 0x02014b50) {
+            break;
+        }
+        const name_length = view.getUint16(at + 28, true);
+        const name = latin1_from_bytes(bytes.subarray(at + 46, at + 46 + name_length));
+        const is_fb2 = /\.fb2$/i.test(name);
+        if (!name.endsWith('/') && (!picked || (is_fb2 && !picked.is_fb2))) {
+            picked = {method: view.getUint16(at + 10, true), size: view.getUint32(at + 20, true), header: view.getUint32(at + 42, true), is_fb2};
+        }
+        at += 46 + name_length + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+    }
+    if (!picked || (picked.header + 30 > bytes.length)) {
+        return null;
+    }
+    const begin = picked.header + 30 + view.getUint16(picked.header + 26, true) + view.getUint16(picked.header + 28, true);
+    return {method: picked.method, size: picked.size, begin};
+}
+
+function xml_text_from_bytes(bytes)
+{
+    let encoding = 'utf-8';
+
+    if ((bytes[0] === 0xff) && (bytes[1] === 0xfe)) {
+        encoding = 'utf-16le';
+    }
+    else if ((bytes[0] === 0xfe) && (bytes[1] === 0xff)) {
+        encoding = 'utf-16be';
+    }
+    else {
+        const declared = latin1_from_bytes(bytes.subarray(0, 400)).match(/encoding\s*=\s*["']([\w.:-]+)["']/i);
+        if (declared) {
+            encoding = declared[1].toLowerCase();
+        }
+    }
+    try {
+        return new TextDecoder(encoding).decode(bytes);
+    }
+    catch {
+        return new TextDecoder('utf-8').decode(bytes);
+    }
+}
+
+// The identity of a book: a hash of the file's content, so the same file is known on any device.
+function book_uid_from_bytes(bytes)
+{
+    let h1 = 0xdeadbeef ^ bytes.length;
+    let h2 = 0x41c6ce57 ^ bytes.length;
+
+    const stride = (bytes.length > 6e6) ? Math.ceil(bytes.length/3e6) : 1;
+    for (let i = 0, end = bytes.length; i < end; i += stride) {
+        h1 = Math.imul(h1 ^ bytes[i], 2654435761);
+        h2 = Math.imul(h2 ^ bytes[i], 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    const high = (h2 >>> 0).toString(16).padStart(8, '0');
+    const low = (h1 >>> 0).toString(16).padStart(8, '0');
+    return `b${high}${low}-${bytes.length.toString(36)}`;
+}
+
+function tag_of(el)
+{
+    return (el.localName || el.nodeName || '').toLowerCase().replace(/^fb-/, '');
+}
+
+function children_of(el, tag)
+{
+    return el ? Array.from(el.children).filter(v => tag_of(v) === tag) : [];
+}
+
+function child_of(el, tag)
+{
+    return children_of(el, tag)[0] || null;
+}
+
+function text_of(el)
+{
+    return el ? el.textContent.replace(/\s+/g, ' ').trim() : '';
+}
+
+function href_of(el)
+{
+    for (const attribute of el.attributes) {
+        if ((attribute.localName === 'href') || attribute.name.endsWith(':href')) {
+            return attribute.value.trim();
+        }
+    }
+    return '';
+}
+
+function is_xml_broken(doc)
+{
+    return !doc || !doc.documentElement || (doc.getElementsByTagName('parsererror').length > 0);
+}
+
+// Many FB2 files in the wild are slightly malformed: the usual damage is repaired first,
+// and what still does not parse goes to the forgiving HTML parser.
+function xml_doc_from_text(text)
+{
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(text, 'application/xml');
+    if (!is_xml_broken(doc)) {
+        return doc;
+    }
+    const fixed = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/&nbsp;/g, '\u00a0').replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);)/gi, '&amp;');
+    const doc_fixed = parser.parseFromString(fixed, 'application/xml');
+    if (!is_xml_broken(doc_fixed)) {
+        return doc_fixed;
+    }
+    const html = fixed.replace(/<\?xml[^>]*\?>/i, '').replace(/<([a-zA-Z][\w:-]*)((?:\s[^<>]*?)?)\s*\/>/g, '<$1$2></$1>').replace(/<(\/?)(title|image|body|style)\b/gi, '<$1fb-$2');
+    return parser.parseFromString(html, 'text/html');
+}
+
+function image_type_of(bytes)
+{
+    if ((bytes[0] === 0xff) && (bytes[1] === 0xd8)) {
+        return 'image/jpeg';
+    }
+    if ((bytes[0] === 0x89) && (bytes[1] === 0x50) && (bytes[2] === 0x4e) && (bytes[3] === 0x47)) {
+        return 'image/png';
+    }
+    if ((bytes[0] === 0x47) && (bytes[1] === 0x49) && (bytes[2] === 0x46)) {
+        return 'image/gif';
+    }
+    if ((bytes[0] === 0x52) && (bytes[1] === 0x49) && (bytes[8] === 0x57) && (bytes[9] === 0x45)) {
+        return 'image/webp';
+    }
+    if ((bytes[0] === 0x42) && (bytes[1] === 0x4d)) {
+        return 'image/bmp';
+    }
+    return null;
+}
+
+// Turns the FictionBook tree into reader markup. Every node is made here and text goes in as text,
+// so nothing in the file can run as markup or script.
+function book_from_xml_text(xml_text, file_name)
+{
+    const doc = xml_doc_from_text(xml_text);
+    const fb = Array.from(doc.getElementsByTagName('*')).find(v => tag_of(v) === 'fictionbook');
+    const bodies = children_of(fb, 'body');
+    if (!fb || (bodies.length === 0)) {
+        throw new Error('not-fb2');
+    }
+    const info = child_of(child_of(fb, 'description'), 'title-info');
+    const title = text_of(child_of(info, 'book-title')) || file_name.replace(/\.(fb2\.zip|fb2|fbz|zip)$/i, '') || 'Untitled';
+    const author = children_of(info, 'author').map(author_name).filter(v => v).join(', ');
+    const context = {binary_by_id: new Map(children_of(fb, 'binary').map(v => [v.getAttribute('id'), v])), url_by_id: new Map(), urls: []};
+    const frag = document.createDocumentFragment();
+    frag.append(fb2_titlepage_make(context, info, title, author));
+    for (let i = 0, end = bodies.length; i < end; ++i) {
+        frag.append(fb2_part_make(context, bodies[i], i > 0));
+    }
+    return {frag, title, author, lang: text_of(child_of(info, 'lang')), urls: context.urls};
+}
+
+function author_name(author)
+{
+    const names = ['first-name', 'middle-name', 'last-name'].map(v => text_of(child_of(author, v)));
+    return names.filter(v => v).join(' ') || text_of(child_of(author, 'nickname'));
+}
+
+function fb2_titlepage_make(context, info, title, author)
+{
+    const out = el_make('section', 'titlepage');
+    const cover_image = child_of(child_of(info, 'coverpage'), 'image');
+    const cover_url = cover_image ? fb2_image_url(context, href_of(cover_image)) : null;
+    if (cover_url) {
+        const figure = el_make('figure', 'cover');
+        const img = el_make('img', '');
+        img.src = cover_url;
+        img.alt = 'Cover';
+        img.dataset.cover = '';
+        figure.append(img);
+        out.append(figure);
+    }
+    if (author) {
+        const p = el_make('p', 'tp-author');
+        p.textContent = author;
+        out.append(p);
+    }
+    const h1 = el_make('h1', title_class_of(title));
+    h1.textContent = title;
+    out.append(h1);
+    const series = children_of(info, 'sequence').map(series_text).filter(v => v);
+    if (series.length > 0) {
+        const p = el_make('p', 'tp-series');
+        p.textContent = series.join(' · ');
+        out.append(p);
+    }
+    const annotation = child_of(info, 'annotation');
+    if (annotation) {
+        const box = el_make('div', 'anno');
+        fb2_blocks_fill(context, annotation, box, 0, false);
+        out.append(box);
+    }
+    return out;
+}
+
+// A long title is set smaller, so it reads as a title and not as a wall.
+function title_class_of(title)
+{
+    if (title.length > 90) {
+        return 'tp-title tp-title-longer';
+    }
+    if (title.length > 45) {
+        return 'tp-title tp-title-long';
+    }
+    return 'tp-title';
+}
+
+function series_text(sequence)
+{
+    const name = (sequence.getAttribute('name') || '').trim();
+    const number = (sequence.getAttribute('number') || '').trim();
+    if (!name) {
+        return '';
+    }
+    return number ? `${name}, book ${number}` : name;
+}
+
+// The main body, or a body of notes: every body after the first one.
+function fb2_part_make(context, body, is_notes)
+{
+    const out = el_make('div', is_notes ? 'part-notes' : '');
+    fb2_blocks_fill(context, body, out, is_notes ? 1 : 0, true);
+    const first = out.firstElementChild;
+    if (is_notes && !(first && first.dataset.toc)) {
+        const heading = el_make('h2', '');
+        const line = el_make('span', 'tl');
+        heading.dataset.toc = 1;
+        line.textContent = 'Notes';
+        heading.append(line);
+        out.prepend(heading);
+    }
+    if (!is_notes) {
+        for (const section of out.children) {
+            const lead = section.firstElementChild;
+            if ((section.tagName === 'SECTION') && lead && /^H[1-6]$/.test(lead.tagName)) {
+                section.className = 'chapter';
+            }
+        }
+    }
+    return out;
+}
+
+function fb2_image_url(context, href)
+{
+    if (!href || (href[0] !== '#')) {
+        return null;
+    }
+    const id = href.slice(1);
+    if (context.url_by_id.has(id)) {
+        return context.url_by_id.get(id);
+    }
+    const binary = context.binary_by_id.get(id);
+    const url = binary ? image_url_from_base64(binary.textContent) : null;
+    if (url) {
+        context.urls.push(url);
+    }
+    context.url_by_id.set(id, url);
+    return url;
+}
+
+function image_url_from_base64(base64)
+{
+    try {
+        const binary = atob(base64.replace(/[^A-Za-z0-9+/=]/g, ''));
+        const bytes = Uint8Array.from(binary, v => v.charCodeAt(0));
+        const type = image_type_of(bytes);
+        return type ? URL.createObjectURL(new Blob([bytes], {type})) : null;
+    }
+    catch {
+        return null;
+    }
+}
+
+function fb_id_copy(source, el)
+{
+    const id = source.getAttribute('id');
+    if (id) {
+        el.dataset.fbId = id;
+    }
+}
+
+function fb2_inline_fill(context, source, target)
+{
+    for (const node of source.childNodes) {
+        if ((node.nodeType === 3) || (node.nodeType === 4)) {
+            target.append(node.nodeValue);
+        }
+        else if (node.nodeType === 1) {
+            const el = fb2_inline_make(context, node);
+            if (el) {
+                target.append(el);
+            }
+        }
+    }
+}
+
+function fb2_inline_make(context, node)
+{
+    let out;
+
+    switch (tag_of(node)) {
+    case 'strong':
+        out = el_make('strong', '');
+        break;
+    case 'emphasis':
+        out = el_make('em', '');
+        break;
+    case 'strikethrough':
+        out = el_make('s', '');
+        break;
+    case 'sub':
+        out = el_make('sub', '');
+        break;
+    case 'sup':
+        out = el_make('sup', '');
+        break;
+    case 'code':
+        out = el_make('code', '');
+        break;
+    case 'br':
+        return el_make('br', '');
+    case 'image':
+        return fb2_inline_image_make(context, node);
+    case 'a':
+        out = fb2_link_make(node);
+        break;
+    default:
+        out = el_make('span', '');
+    }
+    fb2_inline_fill(context, node, out);
+    return out;
+}
+
+function fb2_inline_image_make(context, node)
+{
+    const url = fb2_image_url(context, href_of(node));
+    if (!url) {
+        return null;
+    }
+    const out = el_make('img', 'inl');
+    out.src = url;
+    out.alt = node.getAttribute('alt') || '';
+    return out;
+}
+
+function fb2_link_make(node)
+{
+    const out = el_make('a', '');
+    const href = href_of(node);
+    if (href[0] === '#') {
+        out.href = '#';
+        out.dataset.ref = href.slice(1);
+    }
+    else if (/^https?:\/\//i.test(href)) {
+        out.href = href;
+        out.target = '_blank';
+        out.rel = 'noopener noreferrer';
+    }
+    return out;
+}
+
+function fb2_paragraph_make(context, node, class_name)
+{
+    const out = el_make('p', class_name);
+    fb2_inline_fill(context, node, out);
+    fb_id_copy(node, out);
+    return out;
+}
+
+// A title that opens a section or a body is a heading, listed in the contents unless it is a note's own.
+function fb2_heading_make(context, node, depth)
+{
+    const out = el_make(heading_tag_of(depth), '');
+    const is_in_notes = depth > 1 && Boolean(node.parentNode.parentNode) && (tag_of(node.parentNode) === 'section') && is_notes_body(node);
+    if ((depth >= 1) && !is_in_notes) {
+        out.dataset.toc = depth;
+    }
+    for (const child of node.childNodes) {
+        const line = el_make('span', 'tl');
+        if ((child.nodeType === 1) && (tag_of(child) === 'p')) {
+            fb2_inline_fill(context, child, line);
+            out.append(line);
+        }
+        else if ((child.nodeType === 3) && child.nodeValue.trim()) {
+            line.textContent = child.nodeValue;
+            out.append(line);
+        }
+    }
+    fb_id_copy(node, out);
+    return out;
+}
+
+function heading_tag_of(depth)
+{
+    switch (clamp(1, 6, depth + 1)) {
+    case 1:
+        return 'h1';
+    case 2:
+        return 'h2';
+    case 3:
+        return 'h3';
+    case 4:
+        return 'h4';
+    case 5:
+        return 'h5';
+    default:
+        return 'h6';
+    }
+}
+
+// True for a node of a body other than the book's first: those hold the notes.
+function is_notes_body(node)
+{
+    let body = node;
+
+    while (body && (tag_of(body) !== 'body')) {
+        body = body.parentNode;
+    }
+    return Boolean(body && body.parentNode) && (children_of(body.parentNode, 'body')[0] !== body);
+}
+
+function fb2_box_make(tag)
+{
+    switch (tag) {
+    case 'epigraph':
+        return el_make('blockquote', 'epi');
+    case 'cite':
+        return el_make('blockquote', 'cite');
+    case 'annotation':
+        return el_make('div', 'anno');
+    case 'poem':
+        return el_make('div', 'poem');
+    default:
+        return el_make('div', 'stanza');
+    }
+}
+
+function fb2_figure_make(context, node)
+{
+    const url = fb2_image_url(context, href_of(node));
+    if (!url) {
+        return null;
+    }
+    const out = el_make('figure', '');
+    const img = el_make('img', '');
+    img.src = url;
+    img.alt = node.getAttribute('alt') || node.getAttribute('title') || '';
+    out.append(img);
+    fb_id_copy(node, out);
+    return out;
+}
+
+function fb2_table_make(context, node)
+{
+    const out = el_make('div', 'tw');
+    const table = el_make('table', '');
+    for (const tr of node.querySelectorAll('tr')) {
+        const row = el_make('tr', '');
+        for (const source of tr.children) {
+            const tag = tag_of(source);
+            if ((tag !== 'td') && (tag !== 'th')) {
+                continue;
+            }
+            const cell = el_make((tag === 'th') ? 'th' : 'td', '');
+            cell.colSpan = clamp(1, 50, Number(source.getAttribute('colspan')) || 1);
+            cell.rowSpan = clamp(1, 500, Number(source.getAttribute('rowspan')) || 1);
+            fb2_inline_fill(context, source, cell);
+            row.append(cell);
+        }
+        table.append(row);
+    }
+    fb_id_copy(node, table);
+    out.append(table);
+    return out;
+}
+
+// Fills `target` with the blocks of `source`. is_top: a title here opens a section or a body.
+function fb2_blocks_fill(context, source, target, depth, is_top)
+{
+    for (const node of source.childNodes) {
+        if ((node.nodeType === 3) || (node.nodeType === 4)) {
+            if (node.nodeValue.trim()) {
+                const p = el_make('p', '');
+                p.textContent = node.nodeValue;
+                target.append(p);
+            }
+            continue;
+        }
+        if (node.nodeType === 1) {
+            fb2_block_add(context, node, target, depth, is_top);
+        }
+    }
+}
+
+function fb2_block_add(context, node, target, depth, is_top)
+{
+    const tag = tag_of(node);
+    switch (tag) {
+    case 'section':
+        target.append(fb2_section_make(context, node, depth));
+        break;
+    case 'title':
+        fb2_title_add(context, node, target, depth, is_top);
+        break;
+    case 'p':
+        target.append(fb2_paragraph_make(context, node, ''));
+        break;
+    case 'subtitle':
+        target.append(fb2_paragraph_make(context, node, 'sub'));
+        break;
+    case 'v':
+        target.append(fb2_paragraph_make(context, node, 'v'));
+        break;
+    case 'text-author':
+    case 'date':
+        target.append(fb2_paragraph_make(context, node, 'ta'));
+        break;
+    case 'empty-line':
+        target.append(el_make('div', 'gap'));
+        break;
+    case 'epigraph':
+    case 'cite':
+    case 'annotation':
+    case 'poem':
+    case 'stanza':
+        target.append(fb2_container_make(context, node, tag, depth));
+        break;
+    case 'image':
+        fb2_child_add(target, fb2_figure_make(context, node));
+        break;
+    case 'table':
+        target.append(fb2_table_make(context, node));
+        break;
+    default:
+        fb2_unknown_add(context, node, target, depth, is_top);
+    }
+}
+
+function fb2_child_add(target, child)
+{
+    if (child) {
+        target.append(child);
+    }
+}
+
+function fb2_section_make(context, node, depth)
+{
+    const out = el_make('section', '');
+    fb_id_copy(node, out);
+    fb2_blocks_fill(context, node, out, depth + 1, true);
+    return out;
+}
+
+function fb2_title_add(context, node, target, depth, is_top)
+{
+    if (!is_top) {
+        for (const p of children_of(node, 'p')) {
+            target.append(fb2_paragraph_make(context, p, 'sub'));
+        }
+        return;
+    }
+    const heading = fb2_heading_make(context, node, depth);
+    if (heading.textContent.trim()) {
+        target.append(heading);
+    }
+}
+
+function fb2_container_make(context, node, tag, depth)
+{
+    const out = fb2_box_make(tag);
+    fb_id_copy(node, out);
+    fb2_blocks_fill(context, node, out, depth, false);
+    return out;
+}
+
+// A tag the format does not name: its blocks are taken as they are, its bare text as a paragraph.
+function fb2_unknown_add(context, node, target, depth, is_top)
+{
+    if (Array.from(node.children).some(v => BLOCK_TAGS.has(tag_of(v)))) {
+        fb2_blocks_fill(context, node, target, depth, is_top);
+    }
+    else if (node.textContent.trim()) {
+        target.append(fb2_paragraph_make(context, node, ''));
+    }
+}
+
+/* ---------- opening books ---------- */
+
+// Opens a book from its file bytes and puts it on the shelf. remote: {url, uid, updated_at} for a book taken from a server.
+async function book_open(buffer, name, is_from_shelf, remote)
+{
+    const file_bytes = new Uint8Array(buffer);
+    const fb2_bytes = await fb2_bytes_from_file_bytes(file_bytes);
+    const uid = book_uid_from_bytes(fb2_bytes);
+    const parsed = book_from_xml_text(xml_text_from_bytes(fb2_bytes), name || '');
+    const saved = await shelf_get_book(uid).catch(() => null);
+    const link = remote || {url: saved ? saved.remote_url : null, uid: saved ? saved.remote_uid : null, updated_at: saved ? saved.remote_updated_at : null};
+    await book_mount(parsed.frag, {uid, remote_uid: link.uid, title: parsed.title, lang: parsed.lang, remote_url: link.url, urls: parsed.urls, is_guide: false});
+    const record = {
+        uid,
+        remote_uid: link.uid,
+        title: parsed.title,
+        author: parsed.author,
+        name: name || (saved ? saved.name : ''),
+        size: file_bytes.length,
+        remote_url: link.url,
+        cover: cover_data_url() || (saved ? saved.cover : null),
+        remote_updated_at: link.updated_at,
+        added_at: saved ? saved.added_at : Date.now(),
+        opened_at: Date.now(),
+        trashed_at: null,
+    };
+    try {
+        await shelf_put_book(record, (saved && is_from_shelf) ? null : buffer);
+        refresh_shelf();
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+
+// A small picture of the cover for the shelf, drawn from the cover on the title page.
+function cover_data_url()
+{
+    const img = flow.querySelector('img[data-cover]');
+    if (!img || !img.naturalWidth) {
+        return null;
+    }
+    const scale = Math.min(1, 192/img.naturalHeight);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth*scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight*scale));
+    try {
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/jpeg', 0.82);
+    }
+    catch {
+        return null;
+    }
+}
+
+async function book_open_file(file)
+{
+    const ticket = toast_show(`Opening “${format_short(file.name)}”…`, 0, null);
+    try {
+        const is_stored = await book_open(await file.arrayBuffer(), file.name, false, null);
+        panel_hide(false);
+        if (is_stored) {
+            toast_hide(ticket);
+        }
+        else {
+            toast_show('The book is open, but the browser would not store the file. Your place will be kept; open this file again next time.', 9000, null);
+        }
+    }
+    catch (error) {
+        toast_show(`Could not open “${format_short(file.name)}”: ${format_open_error(error)}`, 9000, null);
+    }
+    finally {
+        root.classList.remove('is-pending');
+    }
+}
+
+async function book_open_last(uid)
+{
+    if (!uid || (uid === GUIDE_UID)) {
+        return false;
+    }
+    try {
+        const record = await shelf_get_book(uid);
+        const buffer = await shelf_get_file(uid);
+        if (!record || !buffer || record.trashed_at) {
+            return false;
+        }
+        await book_open(buffer, record.name, true, null);
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
+
+async function book_open_from_shelf(uid)
+{
+    if (book && (book.uid === uid)) {
+        panel_hide(false);
+        return;
+    }
+    if (uid === GUIDE_UID) {
+        panel_hide(false);
+        await book_mount_guide();
+        return;
+    }
+    try {
+        const record = await shelf_get_book(uid);
+        const buffer = await shelf_get_file(uid);
+        if (!buffer) {
+            throw new Error('gone');
+        }
+        panel_hide(false);
+        await book_open(buffer, record ? record.name : '', true, null);
+    }
+    catch {
+        toast_show('This book’s file is gone from the browser’s storage. Open it again; your place is still kept.', 8000, null);
+    }
+    finally {
+        root.classList.remove('is-pending');
+    }
+}
+
+async function book_open_remote(uid)
+{
+    const remote_book = api_books.find(v => v.uid === uid);
+    if (!remote_book || !api_config) {
+        return;
+    }
+    const remote = {url: api_config.url, uid, updated_at: (typeof remote_book.updated_at === 'string') ? remote_book.updated_at : ''};
+    // the copy already on the shelf will do unless the file changed on the server
+    const local = shelf_books.find(v => (v.remote_url === remote.url) && (v.remote_uid === uid) && (v.remote_updated_at === remote.updated_at));
+    if (local) {
+        await book_open_from_shelf(local.uid);
+        return;
+    }
+    const ticket = toast_show(`Downloading “${format_short(remote_book.title)}”…`, 0, null);
+    try {
+        const response = await api_call(`/books/${encodeURIComponent(uid)}/file`, {timeout: 180000}, api_config);
+        const buffer = await response.arrayBuffer();
+        panel_hide(false);
+        const is_stored = await book_open(buffer, `${remote_book.title}.${remote_book.format}`, false, remote);
+        if (is_stored) {
+            toast_hide(ticket);
+        }
+        else {
+            toast_show('The book is open, but the browser would not store the file. It will be downloaded from the server again next time.', 9000, null);
+        }
+    }
+    catch (error) {
+        toast_show(`Could not open “${format_short(remote_book.title)}”. ${error.api_code ? format_api_error(error) : 'The server did not send an FB2 file.'}`, 9000, null);
+    }
+    finally {
+        root.classList.remove('is-pending');
+    }
+}
+
+// Removes a book from the shelf at once; the notice that follows takes it back.
+async function book_trash(uid)
+{
+    const record = shelf_books.find(v => v.uid === uid);
+    const card = cards.querySelector(`.card[data-uid="${CSS.escape(uid)}"]`);
+    if (!record) {
+        return;
+    }
+    record.trashed_at = Date.now();
+    shelf_books = shelf_books.filter(v => v.uid !== uid);
+    if (card) {
+        cards_change(cards, () => card_leave(card));
+    }
+    if (shelf_selected_uid === uid) {
+        shelf_select_first();
+    }
+    refresh_shelf_note();
+    toast_show(`Removed “${format_short(record.title)}” from the shelf.`, UNDO_MS, {label: 'Undo', run: () => book_restore(record)});
+    setTimeout(shelf_purge, UNDO_MS + 1000);
+    await shelf_put_book(record, null).catch(ignore);
+    if (book && (book.uid === uid)) {
+        await book_mount_guide();
+    }
+}
+
+async function book_restore(record)
+{
+    record.trashed_at = null;
+    await shelf_put_book(record, null).catch(ignore);
+    await refresh_shelf();
+}
+
+async function book_purge(record)
+{
+    await shelf_delete_book(record.uid);
+    storage_delete(place_key(record.uid));
+    cloud_sync_by_uid.delete(record.uid);
+    api_sync_by_uid.delete(record.uid);
+    if (cloud_collection) {
+        cloud_collection.doc(record.uid).delete().catch(ignore);
+    }
+}
+
+/* ---------- the same place kept in the reader's private store on the page, when one is there ---------- */
+
+async function cloud_init(is_retried)
+{
+    try {
+        if (!is_in_claude) {
+            if (is_retried && window.claude) {
+                setTimeout(cloud_init, 2000, false);
+            }
+            return;
+        }
+        const user = await window.claude.use('user');
+        const db = await window.claude.use('db');
+        if (!user || !db) {
+            return;
+        }
+        const user_uid = await user.id();
+        if (!user_uid) {
+            return;
+        }
+        cloud_collection = db.collection(`data/users/${user_uid}`);
+        if (book) {
+            cloud_pull_progress(book.uid, false);
+        }
+    }
+    catch (error) {
+        console.warn(error);
+    }
+}
+
+async function cloud_pull_progress(uid, is_retried)
+{
+    if (!cloud_collection || (uid === GUIDE_UID)) {
+        return;
+    }
+    if (!cloud_sync_by_uid.has(uid)) {
+        cloud_sync_by_uid.set(uid, {is_confirmed: false, is_dirty: false, is_writing: false});
+    }
+    const sync = cloud_sync_by_uid.get(uid);
+    try {
+        const snapshot = await cloud_collection.doc(uid).get();
+        const is_cached = Boolean(snapshot.metadata && snapshot.metadata.fromCache);
+        if (snapshot.exists) {
+            place_offer(uid, place_record_from_saved(snapshot.data()));
+        }
+        // only a confirmed read makes it safe to overwrite what is stored
+        if (!is_cached) {
+            sync.is_confirmed = true;
+            cloud_push_progress();
+        }
+        else if (!is_retried) {
+            setTimeout(cloud_pull_progress, 15000, uid, true);
+        }
+    }
+    catch {
+        if (!is_retried) {
+            setTimeout(cloud_pull_progress, 15000, uid, true);
+        }
+    }
+}
+
+function cloud_mark_progress()
+{
+    if (!cloud_collection || !book || book.is_guide) {
+        return;
+    }
+    const sync = cloud_sync_by_uid.get(book.uid);
+    if (!sync) {
+        return;
+    }
+    sync.is_dirty = true;
+    if (sync.is_confirmed && !cloud_timer) {
+        cloud_timer = setTimeout(cloud_push_progress, 15000);
+    }
+}
+
+async function cloud_push_progress()
+{
+    clearTimeout(cloud_timer);
+    cloud_timer = 0;
+    if (!cloud_collection || !book || book.is_guide) {
+        return;
+    }
+    const uid = book.uid;
+    const sync = cloud_sync_by_uid.get(uid);
+    if (!sync || !sync.is_confirmed || !sync.is_dirty || sync.is_writing) {
+        return;
+    }
+    sync.is_writing = true;
+    sync.is_dirty = false;
+    try {
+        await cloud_collection.doc(uid).set(place_record());
+    }
+    catch (error) {
+        // this viewer cannot write here: stop trying
+        if (error && (error.code !== 'unavailable')) {
+            sync.is_confirmed = false;
+        }
+    }
+    finally {
+        sync.is_writing = false;
+        if (sync.is_dirty && sync.is_confirmed && book && (book.uid === uid)) {
+            cloud_mark_progress();
+        }
+    }
+}
+
+/* ---------- a library on the reader's own server, spoken to as fb2-library-api.yaml describes ---------- */
+
+function api_config_read()
+{
+    const saved = storage_get('fb2r:api', null);
+    if (!saved || (typeof saved.url !== 'string') || !/^https?:\/\//i.test(saved.url)) {
+        return null;
+    }
+    return {url: saved.url, token: (typeof saved.token === 'string') ? saved.token : '', name: (typeof saved.name === 'string') ? saved.name : ''};
+}
+
+// A dry run: can this page call a server at all? Inside Claude it cannot.
+function can_call_servers()
+{
+    return !is_in_claude;
+}
+
+function api_error_make(api_code, status)
+{
+    const out = new Error(api_code);
+    out.api_code = api_code;
+    out.status = status;
+    out.current = null;
+    return out;
+}
+
+function api_code_of(status)
+{
+    switch (status) {
+    case 401:
+    case 403:
+        return 'auth';
+    case 404:
+        return 'notfound';
+    case 409:
+        return 'conflict';
+    default:
+        return 'server';
+    }
+}
+
+async function api_call(path, options, config)
+{
+    let response;
+
+    const headers = Object.assign({}, options.headers);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), options.timeout || 20000);
+    if (config.token) {
+        headers.Authorization = `Bearer ${config.token}`;
+    }
+    try {
+        response = await fetch(`${config.url}${path}`, {method: options.method || 'GET', headers, body: options.body, signal: controller.signal, cache: 'no-store', credentials: 'omit', keepalive: Boolean(options.keepalive)});
+    }
+    catch {
+        // a moment for the browser to say that the page's own policy stopped the request
+        await new Promise(v => setTimeout(v, 80));
+        const is_mixed = (location.protocol === 'https:') && /^http:\/\/(?!localhost[:/]|127\.0\.0\.1[:/]|\[::1\][:/])/i.test(`${config.url}/`);
+        throw api_error_make(is_policy_blocked ? 'blocked' : (is_mixed ? 'mixed' : 'network'), 0);
+    }
+    finally {
+        clearTimeout(timer);
+    }
+    if (response.ok) {
+        return response;
+    }
+    const error = api_error_make(api_code_of(response.status), response.status);
+    if (response.status === 409) {
+        const body = await response.json().catch(() => null);
+        error.current = body ? body.current : null;
+    }
+    throw error;
+}
+
+async function api_connect(url_typed, token_typed)
+{
+    const url = url_typed.trim().replace(/\/+$/, '');
+    if (!/^https?:\/\/[^\s/?#]+/i.test(url)) {
+        throw api_error_make('badurl', 0);
+    }
+    const config = {url, token: token_typed.trim(), name: ''};
+    const response = await api_call('/info', {}, config);
+    const info = await response.json().catch(() => null);
+    if (!info || (typeof info.name !== 'string') || (typeof info.api_version !== 'string')) {
+        throw api_error_make('notapi', 0);
+    }
+    config.name = info.name.slice(0, 80);
+    api_config = config;
+    api_books = [];
+    api_total = 0;
+    api_query = '';
+    is_api_loaded = false;
+    api_sync_by_uid.clear();
+    api_covers_clear();
+    storage_put('fb2r:api', config);
+}
+
+function api_disconnect()
+{
+    if (api_config) {
+        document.getElementById('api_url').value = api_config.url;
+    }
+    api_config = null;
+    api_books = [];
+    api_total = 0;
+    api_query = '';
+    api_seq += 1;
+    is_api_loaded = false;
+    api_sync_by_uid.clear();
+    api_covers_clear();
+    clearTimeout(api_timer);
+    api_timer = 0;
+    storage_delete('fb2r:api');
+    document.getElementById('api_search').value = '';
+    api_say('');
+    shelf_resize(refresh_server);
+}
+
+function api_say(message)
+{
+    document.getElementById('api_message').textContent = message;
+}
+
+// Whatever the server sends is data, never markup: uids are checked against the pattern, text goes in as text.
+function is_api_book(candidate)
+{
+    return Boolean(candidate)
+        && (typeof candidate === 'object')
+        && (typeof candidate.uid === 'string')
+        && /^[A-Za-z0-9._~-]{1,128}$/.test(candidate.uid)
+        && (typeof candidate.title === 'string')
+        && Array.isArray(candidate.authors);
+}
+
+// The place as the API carries it, in the shape the reader keeps.
+function place_record_from_api(progress)
+{
+    if (!progress || (typeof progress !== 'object')) {
+        return null;
+    }
+    const locator = (progress.locator && (typeof progress.locator === 'object')) ? progress.locator : {};
+    return {
+        block: Number.isInteger(locator.block) ? locator.block : NaN,
+        offset: Number.isInteger(locator.offset) ? locator.offset : 0,
+        block_count: Number.isInteger(locator.block_count) ? locator.block_count : -1,
+        fraction: (typeof progress.fraction === 'number') ? clamp(0, 1, progress.fraction) : NaN,
+        updated_at: Date.parse(progress.updated_at),
+    };
+}
+
+function is_api_serving(candidate)
+{
+    return Boolean(candidate && candidate.remote_uid && api_config) && (api_config.url === candidate.remote_url);
+}
+
+async function api_pull_progress(target)
+{
+    if (!is_api_serving(target)) {
+        return;
+    }
+    if (!api_sync_by_uid.has(target.uid)) {
+        api_sync_by_uid.set(target.uid, {is_confirmed: false, is_dirty: false, is_writing: false});
+    }
+    const sync = api_sync_by_uid.get(target.uid);
+    try {
+        const response = await api_call(`/books/${encodeURIComponent(target.remote_uid)}/progress`, {}, api_config);
+        sync.is_confirmed = true;
+        place_offer(target.uid, place_record_from_api(await response.json()));
+    }
+    catch (error) {
+        // nothing saved on the server yet
+        if (error.api_code === 'notfound') {
+            sync.is_confirmed = true;
+        }
+    }
+    if (sync.is_confirmed && sync.is_dirty) {
+        api_push_progress(false);
+    }
+}
+
+function api_mark_progress()
+{
+    if (!is_api_serving(book)) {
+        return;
+    }
+    const sync = api_sync_by_uid.get(book.uid);
+    if (!sync) {
+        return;
+    }
+    sync.is_dirty = true;
+    if (sync.is_confirmed && !api_timer) {
+        api_timer = setTimeout(api_push_progress, 8000, false);
+    }
+}
+
+async function api_push_progress(is_leaving)
+{
+    let is_lost = false;
+
+    clearTimeout(api_timer);
+    api_timer = 0;
+    if (!is_api_serving(book)) {
+        return;
+    }
+    const target = book;
+    const sync = api_sync_by_uid.get(target.uid);
+    if (!sync || !sync.is_confirmed || !sync.is_dirty || sync.is_writing) {
+        return;
+    }
+    sync.is_writing = true;
+    sync.is_dirty = false;
+    // updated_at says when the reader got here, not when it was sent
+    const saved = place_record_from_saved(storage_get(place_key(target.uid), null));
+    const body = JSON.stringify({
+        fraction: Number(place_fraction(place).toFixed(5)),
+        locator: {block: place.block, offset: place.offset, block_count: blocks.length},
+        updated_at: new Date(saved ? saved.updated_at : Date.now()).toISOString(),
+    });
+    try {
+        await api_call(`/books/${encodeURIComponent(target.remote_uid)}/progress`, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body, keepalive: is_leaving}, api_config);
+    }
+    catch (error) {
+        if (error.api_code === 'conflict') {
+            place_offer(target.uid, place_record_from_api(error.current));
+        }
+        else if ((error.api_code === 'auth') || (error.api_code === 'notfound')) {
+            // this server will not take it: stop asking
+            sync.is_confirmed = false;
+        }
+        else {
+            // no connection: goes with the next move
+            is_lost = true;
+        }
+    }
+    finally {
+        sync.is_writing = false;
+        if (is_lost) {
+            sync.is_dirty = true;
+        }
+        else if (sync.is_dirty && sync.is_confirmed && (book === target)) {
+            api_mark_progress();
+        }
+    }
+}
+
+/* ---------- what the bars show ---------- */
+
+// How far one press of Page Down moves a scroll; also the size of a "page" where there are none.
+function scroll_step()
+{
+    return Math.max(80, stage.clientHeight - TOP_EDGE - 56);
+}
+
+// The page the reader is on. A scroll has no pages, so there it counts screens of text.
+function pages_measure()
+{
+    if (paging) {
+        return {page: paging.page + 1, page_count: paging.page_count};
+    }
+    const step = scroll_step();
+    const page_count = Math.floor(Math.max(0, stage.scrollHeight - stage.clientHeight)/step) + 1;
+    return {page: clamp(1, page_count, Math.floor(stage.scrollTop/step) + 1), page_count};
+}
+
+function is_at_end()
+{
+    if (paging) {
+        return paging.page >= paging.page_count - 1;
+    }
+    return (stage.scrollTop > 0) && (stage.scrollTop >= stage.scrollHeight - stage.clientHeight - 1);
+}
+
+function refresh_progress()
+{
+    const pages = pages_measure();
+    const fraction = is_at_end() ? 1 : place_fraction(place);
+    const foot_place = document.getElementById('foot_place');
+    const previous_button = document.getElementById('previous_button');
+    const next_button = document.getElementById('next_button');
+    foot_place.textContent = `p. ${pages.page} of ${pages.page_count}`;
+    foot_place.title = `${format_percent_round(fraction)} of the book${paging ? '' : '; pages are counted in screens of text'}`;
+    document.getElementById('mini').textContent = `${pages.page} / ${pages.page_count}`;
+    document.getElementById('seek_fill').style.width = `${fraction*100}%`;
+    document.getElementById('seek_thumb').style.left = `${fraction*100}%`;
+    seek.setAttribute('aria-valuetext', `Page ${pages.page} of ${pages.page_count}`);
+    if (!is_seeking) {
+        seek.value = Math.round(fraction*1000);
+    }
+    previous_button.disabled = pages.page <= 1;
+    previous_button.title = previous_button.disabled ? 'This is the first page.' : 'Previous page';
+    next_button.disabled = pages.page >= pages.page_count;
+    next_button.title = next_button.disabled ? 'This is the last page.' : 'Next page';
+    refresh_toc_current(false);
+}
+
+// A tick on the reading line where each chapter starts.
+function refresh_seek_ticks()
+{
+    const track = document.getElementById('seek_track');
+    const chapters = toc_items.filter(v => (v.depth === 1) && (v.block > 0));
+    for (const tick of track.querySelectorAll('.seek-tick')) {
+        tick.remove();
+    }
+    if (chapters.length > 60) {
+        return;
+    }
+    for (const chapter of chapters) {
+        const tick = el_make('span', 'seek-tick');
+        tick.style.left = `${place_fraction({block: chapter.block, offset: 0})*100}%`;
+        track.prepend(tick);
+    }
+}
+
+function refresh_theme_labels()
+{
+    const button = document.getElementById('theme_button');
+    const label = (root.dataset.theme === 'dark') ? 'Dark theme. Switch to light theme.' : 'Light theme. Switch to dark theme.';
+    button.setAttribute('aria-label', label);
+    button.title = label;
+}
+
+function refresh_settings_controls()
+{
+    const smaller_button = document.getElementById('smaller_button');
+    const larger_button = document.getElementById('larger_button');
+    seg_pick(document.getElementById('bar_mode'), settings.mode);
+    seg_pick(document.getElementById('setting_mode'), settings.mode);
+    seg_pick(document.getElementById('setting_margins'), settings.margins);
+    seg_pick(document.getElementById('setting_align'), settings.align);
+    seg_pick(document.getElementById('setting_font'), settings.font);
+    document.getElementById('size_range').value = settings.size;
+    document.getElementById('size_value').textContent = String(settings.size);
+    document.getElementById('line_height_range').value = settings.line_height;
+    document.getElementById('line_height_value').textContent = settings.line_height.toFixed(2);
+    smaller_button.disabled = settings.size <= SIZE_MIN;
+    smaller_button.title = smaller_button.disabled ? 'This is the smallest size.' : 'Smaller';
+    larger_button.disabled = settings.size >= SIZE_MAX;
+    larger_button.title = larger_button.disabled ? 'This is the largest size.' : 'Larger';
+}
+
+function refresh_panel_buttons()
+{
+    document.getElementById('toc_button').setAttribute('aria-expanded', String(open_panel === 'toc'));
+    document.getElementById('books_button').setAttribute('aria-expanded', String(open_panel === 'shelf'));
+    document.getElementById('settings_button').setAttribute('aria-expanded', String(open_panel === 'settings'));
+}
+
+// Puts every mark back over what it marks: after a panel shows, the window changes or a font arrives.
+function refresh_marks(is_still)
+{
+    for (const box of document.querySelectorAll('.seg, .fonts')) {
+        mark_move(box.querySelector('.mark'), box.querySelector('[aria-checked="true"]'), is_still);
+    }
+    mark_move(toc_list.querySelector('.mark'), toc_list.querySelector('[aria-current="true"]'), is_still);
+    refresh_card_mark(is_still);
+}
+
+function refresh_card_mark(is_still)
+{
+    mark_move(cards.querySelector('.mark'), card_find(cards, shelf_selected_uid), is_still);
+    mark_move(server_cards.querySelector('.mark'), card_find(server_cards, shelf_selected_uid), is_still);
+}
+
+function bars_show(is_shown)
+{
+    const is_off = !is_shown && !open_panel;
+    if (is_off !== app.classList.contains('is-bars-off')) {
+        view_settle();
+        app.classList.toggle('is-bars-off', is_off);
+    }
+}
+
+/* ---------- small pieces of the page ---------- */
+
+function el_make(tag, class_name)
+{
+    const out = document.createElement(tag);
+    if (class_name) {
+        out.className = class_name;
+    }
+    return out;
+}
+
+function span_make(class_name, text)
+{
+    const out = el_make('span', class_name);
+    out.textContent = text;
+    return out;
+}
+
+function mark_make(class_name)
+{
+    const out = el_make('span', class_name);
+    out.setAttribute('aria-hidden', 'true');
+    return out;
+}
+
+function icon_make(path_data)
+{
+    const out = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    out.setAttribute('viewBox', '0 0 24 24');
+    out.setAttribute('aria-hidden', 'true');
+    path.setAttribute('d', path_data);
+    out.append(path);
+    return out;
+}
+
+// A choice of a few: one button per option, and the mark that glides to the chosen one.
+function seg_fill(seg, options, is_icon)
+{
+    seg.append(mark_make('mark mark-seg'));
+    for (const option of options) {
+        const button = el_make('button', 'seg-option');
+        button.type = 'button';
+        button.setAttribute('role', 'radio');
+        button.setAttribute('aria-checked', 'false');
+        button.dataset.value = option.value;
+        if (is_icon) {
+            button.title = option.label;
+            button.setAttribute('aria-label', option.label);
+            button.append(icon_make(option.icon));
+        }
+        else {
+            button.textContent = option.label;
+        }
+        seg.append(button);
+    }
+}
+
+function seg_pick(box, value)
+{
+    let picked = null;
+
+    for (const option of box.querySelectorAll('[data-value]')) {
+        const is_picked = option.dataset.value === value;
+        option.setAttribute('aria-checked', String(is_picked));
+        if (is_picked) {
+            picked = option;
+        }
+    }
+    mark_move(box.querySelector('.mark'), picked, false);
+}
+
+// Lays the mark over `item`. It glides there from where it is; the first time, and when is_still,
+// it is simply there, so it never flies in from a corner.
+function mark_move(mark, item, is_still)
+{
+    if (!item || (item.offsetWidth === 0)) {
+        mark.classList.remove('is-placed');
+        return;
+    }
+    const is_jump = is_still || !mark.classList.contains('is-placed');
+    mark.classList.toggle('is-still', is_jump);
+    mark.style.transform = `translate(${item.offsetLeft}px, ${item.offsetTop}px)`;
+    mark.style.width = `${item.offsetWidth}px`;
+    mark.style.height = `${item.offsetHeight}px`;
+    if (is_jump) {
+        // the new geometry has to be taken in before transitions are back on
+        mark.getBoundingClientRect();
+        mark.classList.remove('is-still');
+    }
+    mark.classList.add('is-placed');
+}
+
+// Scrolls `scroller` just enough for `el` to be seen whole.
+function scroller_reveal(scroller, el)
+{
+    let top = 0;
+    let node = el;
+
+    while (node && (node !== scroller)) {
+        top += node.offsetTop;
+        node = node.offsetParent;
+    }
+    if (node !== scroller) {
+        return;
+    }
+    if (top < scroller.scrollTop + 8) {
+        scroll_play(scroller, 'scrollTop', Math.max(0, top - 8));
+    }
+    else if (top + el.offsetHeight > scroller.scrollTop + scroller.clientHeight - 8) {
+        scroll_play(scroller, 'scrollTop', top + el.offsetHeight - scroller.clientHeight + 8);
+    }
+}
+
+/* ---------- table of contents ---------- */
+
+function toc_fill()
+{
+    const mark = toc_list.querySelector('.mark');
+    const buttons = [];
+    for (let i = 0, end = toc_items.length; i < end; ++i) {
+        buttons.push(toc_item_make(toc_items[i], i));
+    }
+    mark.classList.remove('is-placed');
+    toc_list.replaceChildren(mark, ...buttons);
+    toc_index = -1;
+    refresh_toc_current(true);
+}
+
+// Printed-book convention: the chapter, dot leaders, the page it starts on.
+function toc_item_make(item, index)
+{
+    const out = el_make('button', 'toc-item');
+    out.type = 'button';
+    out.dataset.index = index;
+    out.style.paddingLeft = `${10 + (item.depth - 1)*16}px`;
+    out.append(span_make('toc-name', item.title), el_make('span', 'toc-dots'), el_make('span', 'toc-number'));
+    return out;
+}
+
+function toc_index_find()
+{
+    let low = 0;
+    let high = toc_items.length - 1;
+
+    while (low < high) {
+        const middle = (low + high + 1) >> 1;
+        if (toc_items[middle].block <= place.block) {
+            low = middle;
+        }
+        else {
+            high = middle - 1;
+        }
+    }
+    return low;
+}
+
+// The chapter being read: named in the bars and marked in the contents, where the mark glides to it.
+function refresh_toc_current(is_still)
+{
+    const index = toc_index_find();
+    if ((index === toc_index) && !is_still) {
+        return;
+    }
+    const buttons = toc_list.querySelectorAll('.toc-item');
+    const title = toc_items[index] ? toc_items[index].title : '';
+    if (buttons[toc_index]) {
+        buttons[toc_index].removeAttribute('aria-current');
+    }
+    toc_index = index;
+    if (buttons[index]) {
+        buttons[index].setAttribute('aria-current', 'true');
+    }
+    document.getElementById('chapter_title').textContent = title;
+    document.getElementById('foot_chapter').textContent = title;
+    mark_move(toc_list.querySelector('.mark'), buttons[index], is_still);
+    if ((open_panel === 'toc') && buttons[index] && !is_still) {
+        scroller_reveal(toc_list, buttons[index]);
+    }
+}
+
+// Where a block starts in the scroll.
+function block_top(block)
+{
+    return rect_first(block).top - stage.getBoundingClientRect().top + stage.scrollTop;
+}
+
+function refresh_toc_numbers()
+{
+    const buttons = toc_list.querySelectorAll('.toc-item');
+    const step = scroll_step();
+    for (let i = 0, end = toc_items.length; i < end; ++i) {
+        const target = {block: toc_items[i].block, offset: 0};
+        const page = paging ? page_of(target) : Math.floor(Math.max(0, block_top(blocks[target.block]) - TOP_EDGE)/step);
+        buttons[i].lastChild.textContent = String(page + 1);
+    }
+}
+
+/* ---------- panels: contents, settings, shelf, footnote ---------- */
+
+function panel_toggle(name, origin)
+{
+    if (open_panel === name) {
+        panel_hide(true);
+    }
+    else {
+        panel_show(name, origin);
+    }
+}
+
+// Shows a panel. `origin` is the button or link that called it: what the panel grows out of.
+function panel_show(name, origin)
+{
+    const panel = panel_by_name[name];
+    const is_scrim_wanted = (name === 'shelf') || ((name === 'toc') && (stage.clientWidth < 700));
+    const focus = document.activeElement;
+    panel_hide(false);
+    last_focus = focus;
+    open_panel = name;
+    panel_origin = origin;
+    bars_show(true);
+    panel_fill(name);
+    panel_play(name, origin, true);
+    if (is_scrim_wanted) {
+        morph_play(scrim, null, true);
+    }
+    refresh_marks(true);
+    refresh_panel_buttons();
+    panel.tabIndex = -1;
+    panel.focus({preventScroll: true});
+    if ((name === 'toc') && toc_list.querySelector('[aria-current="true"]')) {
+        toc_list.scrollTop = toc_list.querySelector('[aria-current="true"]').offsetTop - toc_list.clientHeight/2;
+    }
+}
+
+function panel_fill(name)
+{
+    switch (name) {
+    case 'toc':
+        refresh_toc_numbers();
+        break;
+    case 'settings':
+        // so each font name is drawn in its own face
+        for (const font of FONTS) {
+            font_load(font);
+        }
+        break;
+    case 'shelf':
+        shelf_tab_show(shelf_tab, false);
+        refresh_shelf();
+        if ((shelf_tab === 'server') && is_api_loaded) {
+            refresh_catalogue(false);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+// Hides the open panel: it goes back the way it came.
+function panel_hide(is_focus_restored)
+{
+    if (!open_panel) {
+        return;
+    }
+    const panel = panel_by_name[open_panel];
+    panel_play(open_panel, panel_origin, false);
+    if (!scrim.hidden) {
+        morph_play(scrim, null, false);
+    }
+    open_panel = null;
+    panel_origin = null;
+    closed_at = Date.now();
+    refresh_panel_buttons();
+    if (is_focus_restored && last_focus && last_focus.isConnected) {
+        last_focus.focus({preventScroll: true});
+    }
+    else if (panel.contains(document.activeElement)) {
+        stage.focus({preventScroll: true});
+    }
+    last_focus = null;
+}
+
+/* ---------- movement: one speed, one curve, and always on from where things stand ---------- */
+
+function clamp(min, max, value)
+{
+    return Math.min(max, Math.max(min, value));
+}
+
+function plural(n, one, many)
+{
+    return ((n === 1) ? one : many).replace('#', String(n));
+}
+
+function ignore()
+{
+}
+
+// Where an element is right now, in the middle of a movement or not.
+function place_now(el)
+{
+    const matrix = new DOMMatrixReadOnly(getComputedStyle(el).transform);
+    return {x: matrix.m41, y: matrix.m42};
+}
+
+function translate(offset)
+{
+    return `translate(${offset.x}px, ${offset.y}px)`;
+}
+
+// Stops the movements this script started; the page's own CSS transitions are left alone.
+function animations_cancel(el)
+{
+    for (const animation of el.getAnimations()) {
+        if (animation.id) {
+            animation.cancel();
+        }
+    }
+}
+
+// Moves `el` from `from`, an offset from its place, into its place.
+function slide_play(el, from)
+{
+    const out = el.animate([{transform: translate(from)}, {transform: 'none'}], {duration: DURATION, easing: EASING});
+    out.id = 'slide';
+    return out;
+}
+
+function fade_play(el)
+{
+    const out = el.animate([{opacity: 0}, {opacity: 1}], {duration: DURATION, easing: EASING});
+    out.id = 'appear';
+    return out;
+}
+
+// The transform that lays `el` over `origin`; none when there is nothing on screen to come out of.
+function morph_transform(el, origin)
+{
+    const from = origin ? origin.getBoundingClientRect() : null;
+    const to = el.getBoundingClientRect();
+    if (!from || (from.width === 0) || (to.width === 0) || (to.height === 0)) {
+        return 'none';
+    }
+    return `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width/to.width}, ${from.height/to.height})`;
+}
+
+// Shows or hides `el` as one movement between its place and where it is unseen: laid over `origin`
+// when there is one, else `aside`, a transform and an opacity. Called mid-way, it goes on from
+// where the element stands.
+function appear_play(el, origin, aside, is_showing)
+{
+    const style = getComputedStyle(el);
+    const now = el.hidden ? null : {transform: style.transform, opacity: style.opacity};
+    view_settle();
+    animations_cancel(el);
+    el.hidden = false;
+    const away = origin ? {transform: morph_transform(el, origin), opacity: 0} : aside;
+    const here = {transform: 'none', opacity: 1};
+    if (reduce_motion.matches || document.hidden) {
+        el.hidden = !is_showing;
+        return;
+    }
+    const keyframes = is_showing ? [now || away, here] : [now || here, away];
+    const animation = el.animate(keyframes, {duration: DURATION, easing: EASING, fill: is_showing ? 'none' : 'forwards'});
+    animation.id = 'appear';
+    if (!is_showing) {
+        animation.addEventListener('finish', function () {
+            el.hidden = true;
+            animation.cancel();
+        });
+    }
+}
+
+// Out of `origin` and back into it; with nothing to come out of, a fade.
+function morph_play(el, origin, is_showing)
+{
+    appear_play(el, origin, {transform: 'none', opacity: 0}, is_showing);
+}
+
+// The contents live at the left edge and slide in from behind it, whole; every other panel grows
+// out of what called it.
+function panel_play(name, origin, is_showing)
+{
+    if (name === 'toc') {
+        // past the edge by the drawer's own width and the reach of its shadow
+        appear_play(panel_by_name.toc, null, {transform: 'translateX(calc(-100% - 32px))', opacity: 1}, is_showing);
+        return;
+    }
+    morph_play(panel_by_name[name], origin, is_showing);
+}
+
+// Changes the whole view in one move. 'up' and 'down' slide the text the way the book goes: the old
+// view leaves, the new one arrives, nothing passes between. 'fade' dissolves one into the other.
+// A panel in the middle of its own movement would stand still for the length of the change, so the
+// change waits for it to land.
+async function view_change(kind, change)
+{
+    if (!document.startViewTransition || reduce_motion.matches || document.hidden) {
+        change();
+        return;
+    }
+    await Promise.allSettled(panel_animations().map(v => v.finished));
+    view_seq += 1;
+    const seq = view_seq;
+    if (kind === 'fade') {
+        delete root.dataset.move;
+    }
+    else {
+        root.dataset.move = kind;
+    }
+    const transition = document.startViewTransition(function () {
+        // where the bars end up is shown by the change itself, so inside it they are simply there
+        root.classList.add('is-changing');
+        change();
+    });
+    view_transition = transition;
+    transition.ready.catch(ignore).then(() => root.classList.remove('is-changing'));
+    transition.finished.catch(ignore).then(function () {
+        if (seq === view_seq) {
+            view_transition = null;
+            delete root.dataset.move;
+        }
+    });
+}
+
+// The movements of panels that are on their way in or out.
+function panel_animations()
+{
+    const out = [];
+    for (const panel of Object.values(panel_by_name)) {
+        out.push(...panel.getAnimations().filter(v => (v.id === 'appear') && (v.playState === 'running')));
+    }
+    return out;
+}
+
+// What moves by itself cannot be seen moving under a whole-view change: the change is cut short.
+function view_settle()
+{
+    if (view_transition) {
+        view_transition.skipTransition();
+    }
+}
+
+/* ---------- notices and footnotes ---------- */
+
+// toast_show() returns a ticket; toast_hide(ticket) takes down only that message, so a "working…"
+// note cannot wipe out something more important that appeared after it. toast_hide(0) hides any.
+function toast_show(message, ms, action)
+{
+    toast.replaceChildren(span_make('', message));
+    if (action) {
+        const button = el_make('button', 'toast-action');
+        button.type = 'button';
+        button.textContent = action.label;
+        button.addEventListener('click', function () {
+            toast_hide(0);
+            action.run();
+        });
+        toast.append(button);
+    }
+    morph_play(toast, null, true);
+    clearTimeout(toast_timer);
+    toast_ticket += 1;
+    if (ms) {
+        toast_timer = setTimeout(toast_hide, ms, 0);
+    }
+    return toast_ticket;
+}
+
+function toast_hide(ticket)
+{
+    if (ticket && (ticket !== toast_ticket)) {
+        return;
+    }
+    clearTimeout(toast_timer);
+    if (!toast.hidden) {
+        morph_play(toast, null, false);
+    }
+}
+
+// A footnote opens over the text, out of the number that was pressed.
+function note_show(target, link)
+{
+    const panel = panel_by_name.note;
+    const body = document.getElementById('note_body');
+    const parts = target.matches('section') ? Array.from(target.children) : [target];
+    body.replaceChildren();
+    for (const part of parts) {
+        if (part === room) {
+            continue;
+        }
+        if (/^H[1-6]$/.test(part.tagName)) {
+            const number = el_make('div', 'note-number');
+            number.textContent = title_text(part);
+            body.append(number);
+            continue;
+        }
+        const copy = part.cloneNode(true);
+        for (const el of [copy, ...copy.querySelectorAll('[data-block], [data-fb-id]')]) {
+            delete el.dataset.block;
+            delete el.dataset.fbId;
+        }
+        body.append(copy);
+    }
+    if (open_panel === 'note') {
+        animations_cancel(panel);
+        panel.hidden = true;
+        open_panel = null;
+    }
+    panel.scrollTop = 0;
+    panel_show('note', link);
+}
+
+function ref_follow(fb_id, link)
+{
+    const target = element_by_fb_id.get(fb_id);
+    if (!target) {
+        return;
+    }
+    if (target.closest('.part-notes')) {
+        note_show(target, link);
+        return;
+    }
+    const block = target.matches('[data-block]') ? target : target.querySelector('[data-block]');
+    if (block) {
+        panel_hide(false);
+        place_jump({block: Number(block.dataset.block), offset: 0});
+    }
+}
+
+function is_files_dragged(event)
+{
+    return Boolean(event.dataTransfer) && Array.from(event.dataTransfer.types).includes('Files');
+}
+
+/* ---------- the shelf ---------- */
+
+function cards_of(box)
+{
+    return Array.from(box.querySelectorAll('.card[data-uid]'));
+}
+
+function card_find(box, uid)
+{
+    return uid ? box.querySelector(`.card[data-uid="${CSS.escape(uid)}"]`) : null;
+}
+
+// What a card shows: {uid, title, author, meta, cover, fraction, is_current, is_removable}.
+function card_make(model)
+{
+    const out = el_make('article', model.is_current ? 'card is-current' : 'card');
+    const open = el_make('button', 'card-open');
+    const text = el_make('span', 'card-text');
+    const progress = el_make('span', 'card-progress');
+    const fill = el_make('span', 'card-progress-fill');
+    out.dataset.uid = model.uid;
+    open.type = 'button';
+    if (model.author) {
+        text.append(span_make('card-author', model.author));
+    }
+    fill.style.width = `${clamp(0, 1, model.fraction)*100}%`;
+    progress.title = (model.fraction >= 0.985) ? 'Finished' : `${format_percent_round(model.fraction)} read`;
+    progress.append(fill);
+    text.append(span_make('card-title', model.title), span_make('card-meta', model.meta), progress);
+    open.append(cover_make(model.cover, model.title), text);
+    out.append(open);
+    if (model.is_removable) {
+        const button = el_make('button', 'card-delete');
+        button.type = 'button';
+        button.title = 'Remove from the shelf';
+        button.setAttribute('aria-label', `Remove “${model.title}” from the shelf`);
+        button.textContent = '×';
+        out.append(button);
+    }
+    return out;
+}
+
+// The book's cover, or its first letter where it has none.
+function cover_make(cover, title)
+{
+    if (cover) {
+        const img = el_make('img', 'card-cover');
+        img.src = cover;
+        img.alt = '';
+        img.loading = 'lazy';
+        return img;
+    }
+    return span_make('card-cover card-cover-blank', Array.from(title.trim())[0] || '?');
+}
+
+function card_model_from_book(record)
+{
+    const is_current = Boolean(book) && (book.uid === record.uid);
+    const saved = place_record_from_saved(storage_get(place_key(record.uid), null));
+    const fraction_saved = (saved && Number.isFinite(saved.fraction)) ? saved.fraction : 0;
+    return {
+        uid: record.uid,
+        title: record.title || record.name || 'Untitled',
+        author: record.author || '',
+        meta: is_current ? 'Reading now' : `Opened ${format_date(record.opened_at)}`,
+        cover: record.cover || null,
+        fraction: is_current ? place_fraction(place) : fraction_saved,
+        is_current,
+        is_removable: true,
+    };
+}
+
+function card_model_from_guide()
+{
+    const is_current = Boolean(book) && book.is_guide;
+    return {
+        uid: GUIDE_UID,
+        title: 'FB2 Reader. A short guide',
+        author: '',
+        meta: is_current ? 'Reading now' : 'Built-in sample book',
+        cover: null,
+        fraction: is_current ? place_fraction(place) : 0,
+        is_current,
+        is_removable: false,
+    };
+}
+
+function card_model_from_api_book(api_book, is_on_shelf)
+{
+    const authors = api_book.authors.filter(v => (typeof v === 'string') && v.trim());
+    const author = (authors.length > 1) ? `${authors[0]} et al.` : authors[0];
+    const format = (typeof api_book.format === 'string') ? api_book.format.toUpperCase() : 'FB2';
+    const progress = (api_book.progress && (typeof api_book.progress.fraction === 'number')) ? api_book.progress.fraction : 0;
+    return {
+        uid: api_book.uid,
+        title: api_book.title || 'Untitled',
+        author: author || '',
+        meta: `${format} · ${format_bytes(Number(api_book.size) || 0)}${is_on_shelf ? ' · on your shelf' : ''}`,
+        cover: cover_url_by_uid.get(api_book.uid) || null,
+        fraction: clamp(0, 1, progress),
+        is_current: false,
+        is_removable: false,
+    };
+}
+
+function cards_fill(box, list)
+{
+    const mark = box.querySelector('.mark');
+    const leaving = Array.from(box.querySelectorAll('.card:not([data-uid])'));
+    box.replaceChildren(mark, ...list, ...leaving);
+}
+
+// Runs `change`, which adds, removes or reorders cards, and shows the difference as movement:
+// a card that stays travels to its new place, a new one fades into the gap opened for it.
+function cards_change(box, change)
+{
+    const first_by_uid = new Map();
+    for (const card of cards_of(box)) {
+        const moved = place_now(card);
+        first_by_uid.set(card.dataset.uid, {x: card.offsetLeft + moved.x, y: card.offsetTop + moved.y});
+        animations_cancel(card);
+    }
+    change();
+    if (reduce_motion.matches || (box.offsetWidth === 0)) {
+        return;
+    }
+    for (const card of cards_of(box)) {
+        const first = first_by_uid.get(card.dataset.uid);
+        if (!first) {
+            fade_play(card);
+            continue;
+        }
+        const from = {x: first.x - card.offsetLeft, y: first.y - card.offsetTop};
+        if (from.x || from.y) {
+            slide_play(card, from);
+        }
+    }
+}
+
+// Takes a card out of the row: it fades where it stood while the others close the gap.
+function card_leave(card)
+{
+    if (reduce_motion.matches || (card.offsetWidth === 0)) {
+        card.remove();
+        return;
+    }
+    card.style.cssText = `position:absolute;top:${card.offsetTop}px;left:${card.offsetLeft}px;width:${card.offsetWidth}px;height:${card.offsetHeight}px;pointer-events:none`;
+    delete card.dataset.uid;
+    const animation = card.animate([{opacity: 1}, {opacity: 0}], {duration: DURATION, easing: EASING, fill: 'forwards'});
+    animation.id = 'appear';
+    animation.addEventListener('finish', () => card.remove());
+}
+
+// Runs `change` and takes the shelf from its old height to the new one through the heights between.
+function shelf_resize(change)
+{
+    const shelf = panel_by_name.shelf;
+    const from = shelf.offsetHeight;
+    for (const animation of shelf.getAnimations()) {
+        if (animation.id === 'resize') {
+            animation.cancel();
+        }
+    }
+    change();
+    const to = shelf.offsetHeight;
+    if (shelf.hidden || reduce_motion.matches || (from === to)) {
+        return;
+    }
+    const animation = shelf.animate([{height: `${from}px`, overflow: 'hidden'}, {height: `${to}px`, overflow: 'hidden'}], {duration: DURATION, easing: EASING});
+    animation.id = 'resize';
+}
+
+function shelf_select(uid)
+{
+    const box = (shelf_tab === 'server') ? server_cards : cards;
+    shelf_selected_uid = uid || null;
+    refresh_card_mark(false);
+    if (card_find(box, shelf_selected_uid)) {
+        scroller_reveal(panel_by_name.shelf, card_find(box, shelf_selected_uid));
+    }
+}
+
+// The first book of a list is the selected one until another is picked, so Enter always has something to open.
+function shelf_select_first()
+{
+    const first = cards_of((shelf_tab === 'server') ? server_cards : cards)[0];
+    shelf_selected_uid = first ? first.dataset.uid : null;
+    refresh_card_mark(false);
+}
+
+function shelf_select_keep()
+{
+    if (!card_find((shelf_tab === 'server') ? server_cards : cards, shelf_selected_uid)) {
+        shelf_select_first();
+    }
+    else {
+        refresh_card_mark(false);
+    }
+}
+
+// Reads the shelf from the browser's storage and shows it; the newest list wins when two are on the way.
+async function refresh_shelf()
+{
+    let records = [];
+    let is_stored = true;
+
+    shelf_seq += 1;
+    const seq = shelf_seq;
+    try {
+        records = await shelf_get_books();
+    }
+    catch {
+        is_stored = false;
+    }
+    if (seq !== shelf_seq) {
+        return;
+    }
+    is_shelf_stored = is_stored;
+    shelf_books = records.filter(v => !v.trashed_at).sort((a, b) => b.opened_at - a.opened_at);
+    shelf_resize(function () {
+        cards_change(cards, () => cards_fill(cards, [...shelf_books.map(card_model_from_book), card_model_from_guide()].map(card_make)));
+        refresh_shelf_note();
+        if (!document.getElementById('api_library').hidden) {
+            refresh_server_cards();
+        }
+    });
+    shelf_select_keep();
+}
+
+function refresh_shelf_note()
+{
+    const note = document.getElementById('shelf_note');
+    if (!is_shelf_stored) {
+        note.textContent = 'This browser would not store book files. Your place is still remembered: open the same file again and the reader will find where you stopped.';
+    }
+    else if (shelf_books.length === 0) {
+        note.textContent = 'Books you open stay on this shelf. Next time the reader opens the last one at the same place.';
+    }
+    else {
+        note.textContent = 'Book files are kept only in this browser and are not sent anywhere.';
+    }
+}
+
+// Switches between the books in this browser and the library on a server: the pane that leaves and
+// the one that arrives slide the way the tabs run.
+function shelf_tab_show(tab, is_animated)
+{
+    const pane_local = document.getElementById('pane_local');
+    const pane_server = document.getElementById('pane_server');
+    const is_server = tab === 'server';
+    shelf_tab = tab;
+    seg_pick(document.getElementById('shelf_tabs'), tab);
+    refresh_server();
+    shelf_resize(() => pane_swap(is_server ? pane_local : pane_server, is_server ? pane_server : pane_local, is_server ? 1 : -1, is_animated));
+    shelf_select_first();
+    if (is_server && api_config && can_call_servers() && !is_api_loaded) {
+        refresh_catalogue(false);
+    }
+}
+
+function pane_swap(leaving, arriving, direction, is_animated)
+{
+    const top = leaving.offsetTop;
+    const left = leaving.offsetLeft;
+    const width = leaving.offsetWidth;
+    arriving.style.cssText = '';
+    if (!is_animated || leaving.hidden || (width === 0)) {
+        animations_cancel(leaving);
+        animations_cancel(arriving);
+        leaving.style.cssText = '';
+        leaving.hidden = true;
+        arriving.hidden = false;
+        return;
+    }
+    appear_play(arriving, null, {transform: translate({x: direction*48, y: 0}), opacity: 0}, true);
+    leaving.style.cssText = `position:absolute;top:${top}px;left:${left}px;width:${width}px;pointer-events:none`;
+    appear_play(leaving, null, {transform: translate({x: -direction*48, y: 0}), opacity: 0}, false);
+}
+
+/* ---------- the library on a server, as the shelf shows it ---------- */
+
+// Shows what works: the reason where servers cannot be reached, the form until connected, then the catalogue.
+function refresh_server()
+{
+    const is_blocked = !can_call_servers();
+    const is_connected = Boolean(api_config) && !is_blocked;
+    document.getElementById('api_blocked').hidden = !is_blocked;
+    document.getElementById('api_form').hidden = is_blocked || is_connected;
+    document.getElementById('api_library').hidden = !is_connected;
+    if (is_blocked) {
+        api_say('');
+    }
+    if (is_connected) {
+        refresh_server_cards();
+    }
+}
+
+function refresh_server_cards()
+{
+    const count = api_query ? `${api_total} found` : plural(api_total, '# book', '# books');
+    const uids_on_shelf = new Set(shelf_books.filter(v => v.remote_url === api_config.url).map(v => v.remote_uid));
+    const models = api_books.map(v => card_model_from_api_book(v, uids_on_shelf.has(v.uid)));
+    document.getElementById('server_name').textContent = is_api_loaded ? `“${api_config.name || 'Library'}” · ${count}` : `“${api_config.name || 'Library'}”`;
+    cards_change(server_cards, () => cards_fill(server_cards, models.map(card_make)));
+    document.getElementById('more_button').hidden = api_books.length >= api_total;
+}
+
+// Loads the catalogue, or its next page, and shows it. The newest request wins.
+async function refresh_catalogue(is_more)
+{
+    if (!api_config) {
+        return;
+    }
+    api_seq += 1;
+    const seq = api_seq;
+    const offset = is_more ? api_books.length : 0;
+    const query = api_query ? `&q=${encodeURIComponent(api_query)}` : '';
+    api_say('Loading the catalogue…');
+    try {
+        const response = await api_call(`/books?sort=title&limit=30&offset=${offset}${query}`, {}, api_config);
+        const data = await response.json().catch(() => null);
+        if (seq !== api_seq) {
+            return;
+        }
+        if (!data || !Array.isArray(data.items)) {
+            throw api_error_make('notapi', 0);
+        }
+        const loaded = data.items.filter(is_api_book);
+        api_books = is_more ? api_books.concat(loaded) : loaded;
+        api_total = Number.isInteger(data.total) ? data.total : api_books.length;
+        is_api_loaded = true;
+    }
+    catch (error) {
+        if (seq !== api_seq) {
+            return;
+        }
+        shelf_resize(() => api_say(format_api_error(error)));
+        return;
+    }
+    shelf_resize(function () {
+        api_say(catalogue_message());
+        refresh_server();
+    });
+    shelf_select_keep();
+    api_covers_load(seq);
+}
+
+function catalogue_message()
+{
+    if (api_books.length > 0) {
+        return '';
+    }
+    return api_query ? 'Nothing matches that search.' : 'This library has no books yet.';
+}
+
+// Covers come after the list, one by one; each fades in over the letter that stood in for it.
+async function api_covers_load(seq)
+{
+    const config = api_config;
+    for (const api_book of api_books) {
+        if (seq !== api_seq) {
+            return;
+        }
+        if ((api_book.has_cover !== true) || cover_url_by_uid.has(api_book.uid)) {
+            continue;
+        }
+        try {
+            const response = await api_call(`/books/${encodeURIComponent(api_book.uid)}/cover`, {}, config);
+            const blob = await response.blob();
+            cover_url_by_uid.set(api_book.uid, blob.type.startsWith('image/') ? URL.createObjectURL(blob) : null);
+        }
+        catch {
+            cover_url_by_uid.set(api_book.uid, null);
+        }
+        if (seq === api_seq) {
+            refresh_card_cover(api_book);
+        }
+    }
+}
+
+function refresh_card_cover(api_book)
+{
+    const card = card_find(server_cards, api_book.uid);
+    const cover = cover_url_by_uid.get(api_book.uid);
+    if (!card || !cover) {
+        return;
+    }
+    const img = cover_make(cover, api_book.title);
+    card.querySelector('.card-cover').replaceWith(img);
+    if (!reduce_motion.matches) {
+        fade_play(img);
+    }
+}
+
+function api_covers_clear()
+{
+    for (const url of cover_url_by_uid.values()) {
+        if (url) {
+            URL.revokeObjectURL(url);
+        }
+    }
+    cover_url_by_uid.clear();
+}
+
+/* ---------- text for people ---------- */
+
+function format_bytes(bytes)
+{
+    if (bytes >= 1048576) {
+        return `${(bytes/1048576).toFixed(1)} MB`;
+    }
+    return `${Math.max(1, Math.round(bytes/1024))} KB`;
+}
+
+// A title or a file name cut to fit a notice.
+function format_short(text)
+{
+    const chars = Array.from(text);
+    return (chars.length > 48) ? `${chars.slice(0, 47).join('').trim()}…` : text;
+}
+
+function format_percent_round(fraction)
+{
+    return `${Math.round(clamp(0, 1, fraction)*100)}%`;
+}
+
+function format_date(ms)
+{
+    const date = new Date(ms || Date.now());
+    return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric'});
+}
+
+function format_open_error(error)
+{
+    switch (error.message) {
+    case 'zip-method':
+        return 'this archive cannot be unpacked in the browser. Unpack it and open the .fb2 file.';
+    case 'zip':
+        return 'there is no book in the archive.';
+    default:
+        return 'it is not an FB2 file. The reader takes .fb2, .fb2.zip and .fbz.';
+    }
+}
+
+function format_api_error(error)
+{
+    switch (error.api_code) {
+    case 'badurl':
+        return 'The address must start with http:// or https://.';
+    case 'blocked':
+        return 'The request was not sent: this page may not call other sites. Save the reader as an .html file, open it in your browser and connect from there.';
+    case 'mixed':
+        return 'The reader is open over https and the server over http, and browsers do not allow that. Use an https:// address or localhost.';
+    case 'network':
+        return 'The server did not answer. Check the address, that the server is running, and that it allows requests from other sites (CORS).';
+    case 'auth':
+        return 'The server did not accept the token.';
+    case 'notfound':
+        return 'There is no library at this address. The address should end where /info and /books begin.';
+    case 'conflict':
+    case 'server':
+        return `The server answered with an error (${error.status}).`;
+    default:
+        return 'Something other than a library answers at this address: the reply does not match fb2-library-api.yaml.';
+    }
+}
+</script>
+</body>
+</html>
